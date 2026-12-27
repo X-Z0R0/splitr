@@ -131,6 +131,27 @@ npx expo start
 
 > `EXPO_PUBLIC_*` values are embedded into the app at build time. If you change environment variables, rebuild the APK. Never put `SUPABASE_SERVICE_ROLE_KEY` in `mobile/.env` or EAS env vars — it is server-only.
 
+### Automatic APK builds with GitHub Actions (no Expo queue)
+
+`.github/workflows/build-apk.yml` builds a signed release APK on GitHub's free Ubuntu runners and attaches it to a GitHub Release whenever you push a `v*` tag (or run the workflow manually).
+
+Set these three **variables** (not secrets — they are public config) in **GitHub repo → Settings → Secrets and variables → Actions → Variables**:
+
+- `EXPO_PUBLIC_SUPABASE_URL`
+- `EXPO_PUBLIC_SUPABASE_ANON_KEY`
+- `EXPO_PUBLIC_API_URL`
+
+Then push a tag to build and publish:
+
+```bash
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+The workflow uses an ephemeral self-signed keystore each run, which is fine for sideloading. If you later publish to Google Play, keep a persistent keystore in GitHub Secrets instead.
+
+Prebuilt APK: [Releases → v1.0.0](https://github.com/X-Z0R0/splitr/releases/latest).
+
 ## Step 5 — Using the app
 
 1. Sign up on both phones/accounts.

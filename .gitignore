@@ -4,6 +4,8 @@ node_modules/
 dist/
 web-build/
 releases/
+mobile/android/
+mobile/ios/
 *.apk
 *.aab
 *.log
