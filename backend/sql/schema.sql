@@ -347,6 +347,26 @@ begin
 end;
 $$;
 
+-- Idempotently add a member to a group (caller must already be a member).
+create or replace function public.add_group_member(p_group_id uuid, p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null or not public.is_group_member(p_group_id, auth.uid()) then
+    raise exception 'Not a member of this group';
+  end if;
+  if not exists (select 1 from public.profiles where id = p_user_id) then
+    raise exception 'User does not exist';
+  end if;
+  insert into public.group_members (group_id, user_id)
+  values (p_group_id, p_user_id)
+  on conflict (group_id, user_id) do nothing;
+end;
+$$;
+
 -- Look up a registered user's public profile by exact email.
 -- Needed so group members can invite friends by email before sharing a group (RLS hides profiles otherwise).
 create or replace function public.lookup_profile_by_email(p_email text)
@@ -528,12 +548,14 @@ revoke all on function public.is_group_member(uuid, uuid) from public;
 revoke all on function public.shares_group_with(uuid) from public;
 revoke all on function public.join_group_by_code(text) from public;
 revoke all on function public.lookup_profile_by_email(text) from public;
+revoke all on function public.add_group_member(uuid, uuid) from public;
 revoke all on function public.create_expense(uuid, text, bigint, text, uuid, text, date, text, jsonb) from public;
 revoke all on function public.update_expense(uuid, text, bigint, uuid, text, date, text, jsonb) from public;
 grant execute on function public.is_group_member(uuid, uuid) to authenticated, service_role;
 grant execute on function public.shares_group_with(uuid) to authenticated, service_role;
 grant execute on function public.join_group_by_code(text) to authenticated, service_role;
 grant execute on function public.lookup_profile_by_email(text) to authenticated, service_role;
+grant execute on function public.add_group_member(uuid, uuid) to authenticated, service_role;
 grant execute on function public.create_expense(uuid, text, bigint, text, uuid, text, date, text, jsonb) to authenticated, service_role;
 grant execute on function public.update_expense(uuid, text, bigint, uuid, text, date, text, jsonb) to authenticated, service_role;
 

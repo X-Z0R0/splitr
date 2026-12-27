@@ -25,13 +25,11 @@ async function addMemberByEmail(db, groupId, email) {
   if (!user) {
     throw new NotFoundError(`No Splitr account found for ${normalized}. Ask them to sign up and share an invite code instead.`);
   }
-  unwrap(
-    await db.from('group_members').insert(
-      { group_id: groupId, user_id: user.id },
-      { onConflict: 'group_id,user_id', ignoreDuplicates: true },
-    ),
-    'Failed to add member',
-  );
+  const { error: addError } = await db.rpc('add_group_member', {
+    p_group_id: groupId,
+    p_user_id: user.id,
+  });
+  if (addError) throw new HttpError(400, addError.message);
   return user;
 }
 
