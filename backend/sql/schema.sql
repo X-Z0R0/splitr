@@ -127,6 +127,9 @@ declare
 begin
   v_name := coalesce(
     nullif(trim(new.raw_user_meta_data ->> 'display_name'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'name'), ''),
+    nullif(trim(new.raw_user_meta_data ->> 'preferred_username'), ''),
     nullif(split_part(coalesce(new.email, ''), '@', 1), ''),
     'Member'
   );
@@ -344,6 +347,29 @@ begin
 end;
 $$;
 
+-- Look up a registered user's public profile by exact email.
+-- Needed so group members can invite friends by email before sharing a group (RLS hides profiles otherwise).
+create or replace function public.lookup_profile_by_email(p_email text)
+returns public.profiles
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_profile public.profiles;
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication required';
+  end if;
+  select * into v_profile
+    from public.profiles
+   where lower(email) = lower(trim(p_email))
+   limit 1;
+  return v_profile;
+end;
+$$;
+
 -- Insert an expense and all of its splits in one transaction.
 create or replace function public.create_expense(
   p_group_id uuid,
@@ -501,10 +527,28 @@ grant select, insert, update, delete on all tables in schema public to authentic
 revoke all on function public.is_group_member(uuid, uuid) from public;
 revoke all on function public.shares_group_with(uuid) from public;
 revoke all on function public.join_group_by_code(text) from public;
+revoke all on function public.lookup_profile_by_email(text) from public;
 revoke all on function public.create_expense(uuid, text, bigint, text, uuid, text, date, text, jsonb) from public;
 revoke all on function public.update_expense(uuid, text, bigint, uuid, text, date, text, jsonb) from public;
 grant execute on function public.is_group_member(uuid, uuid) to authenticated, service_role;
 grant execute on function public.shares_group_with(uuid) to authenticated, service_role;
 grant execute on function public.join_group_by_code(text) to authenticated, service_role;
+grant execute on function public.lookup_profile_by_email(text) to authenticated, service_role;
 grant execute on function public.create_expense(uuid, text, bigint, text, uuid, text, date, text, jsonb) to authenticated, service_role;
 grant execute on function public.update_expense(uuid, text, bigint, uuid, text, date, text, jsonb) to authenticated, service_role;
+
+-- Enable Supabase Realtime (WebSocket) for expense/settlement/member changes.
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['expenses', 'settlements', 'group_members']
+  loop
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end $$;

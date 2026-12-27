@@ -18,14 +18,13 @@ async function assertGroupAccess(db, groupId) {
 async function addMemberByEmail(db, groupId, email) {
   assert(typeof email === 'string' && email.includes('@'), 'Valid email is required');
   const normalized = email.trim().toLowerCase();
-  const matches = unwrap(
-    await db.from('profiles').select('id, display_name, email').ilike('email', normalized),
-    'Failed to look up user',
-  );
-  if (!matches.length) {
+  // Direct table reads are blocked by RLS until both users share a group,
+  // so use a SECURITY DEFINER RPC for exact email lookup.
+  const { data: user, error: lookupError } = await db.rpc('lookup_profile_by_email', { p_email: normalized });
+  if (lookupError) throw new HttpError(500, `Failed to look up user: ${lookupError.message}`);
+  if (!user) {
     throw new NotFoundError(`No Splitr account found for ${normalized}. Ask them to sign up and share an invite code instead.`);
   }
-  const user = matches[0];
   unwrap(
     await db.from('group_members').insert(
       { group_id: groupId, user_id: user.id },
@@ -189,7 +188,7 @@ router.post('/groups/:id/invites', async (req, res, next) => {
   }
 });
 
-router.post('/invites/:code/join', async (req, res, next) => {
+router.post(['/invites/join', '/invites/:code/join'], async (req, res, next) => {
   try {
     const code = String(req.body.code || req.params.code || '').trim();
     assert(code.length >= 4 && code.length <= 32, 'Invalid invite code');
