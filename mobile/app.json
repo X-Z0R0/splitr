@@ -21,12 +21,13 @@
     },
     "extra": {
       "eas": {
-        "projectId": "replace-with-your-expo-project-id"
+        "projectId": "1c85f7f4-2f2e-48f8-bc2f-7c5b748493df"
       }
     },
     "plugins": [
       "expo-secure-store",
       "expo-status-bar"
-    ]
+    ],
+    "owner": "deepak2332004"
   }
 }
