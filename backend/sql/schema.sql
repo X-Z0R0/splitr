@@ -228,7 +228,7 @@ create policy profiles_update_own on public.profiles for update to authenticated
 
 drop policy if exists groups_select_member on public.groups;
 create policy groups_select_member on public.groups for select to authenticated
-  using (public.is_group_member(id));
+  using (created_by = auth.uid() or public.is_group_member(id));
 
 drop policy if exists groups_insert_creator on public.groups;
 create policy groups_insert_creator on public.groups for insert to authenticated
@@ -496,15 +496,15 @@ end;
 $$;
 
 -- Permissions
-grant usage on schema public to authenticated;
-grant select, insert, update, delete on all tables in schema public to authenticated;
+grant usage on schema public to authenticated, service_role;
+grant select, insert, update, delete on all tables in schema public to authenticated, service_role;
 revoke all on function public.is_group_member(uuid, uuid) from public;
 revoke all on function public.shares_group_with(uuid) from public;
 revoke all on function public.join_group_by_code(text) from public;
 revoke all on function public.create_expense(uuid, text, bigint, text, uuid, text, date, text, jsonb) from public;
 revoke all on function public.update_expense(uuid, text, bigint, uuid, text, date, text, jsonb) from public;
-grant execute on function public.is_group_member(uuid, uuid) to authenticated;
-grant execute on function public.shares_group_with(uuid) to authenticated;
-grant execute on function public.join_group_by_code(text) to authenticated;
-grant execute on function public.create_expense(uuid, text, bigint, text, uuid, text, date, text, jsonb) to authenticated;
-grant execute on function public.update_expense(uuid, text, bigint, uuid, text, date, text, jsonb) to authenticated;
+grant execute on function public.is_group_member(uuid, uuid) to authenticated, service_role;
+grant execute on function public.shares_group_with(uuid) to authenticated, service_role;
+grant execute on function public.join_group_by_code(text) to authenticated, service_role;
+grant execute on function public.create_expense(uuid, text, bigint, text, uuid, text, date, text, jsonb) to authenticated, service_role;
+grant execute on function public.update_expense(uuid, text, bigint, uuid, text, date, text, jsonb) to authenticated, service_role;
