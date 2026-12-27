@@ -1,16 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { NavigationContainer, DefaultTheme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 
 import { isConfigured } from './config';
 import { supabase } from './lib/supabase';
 import { AuthContext } from './lib/authContext';
-import { apiGet } from './api/client';
+import { readCache, writeCache, clearCache, cacheKeys } from './lib/cache';
+import { subscribe } from './lib/cacheEvents';
+import { bootstrapBackgroundSync } from './lib/bootstrap';
+import { startRealtime, stopRealtime, onRealtimeEvent } from './lib/realtime';
 import { colors } from './theme';
 import { LoadingState } from './components/UI';
 
@@ -80,15 +83,24 @@ function RootNavigator() {
   );
 }
 
-export default function App() {
+function AppContent() {
+  const insets = useSafeAreaInsets();
   const [session, setSession] = useState(undefined);
   const [profile, setProfile] = useState(null);
+  const [notification, setNotification] = useState(null);
+  const timerRef = useRef(null);
 
   useEffect(() => {
     if (!supabase) return undefined;
-    supabase.auth.getSession().then(({ data }) => setSession(data.session ?? null));
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession);
+    (async () => {
+      // Show cached profile immediately, before network/auth checks finish.
+      const cached = await readCache(cacheKeys.me);
+      if (cached) setProfile(cached);
+      const { data } = await supabase.auth.getSession();
+      setSession(data.session ?? null);
+    })();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, next) => {
+      setSession(next);
     });
     return () => subscription.unsubscribe();
   }, []);
@@ -96,22 +108,37 @@ export default function App() {
   useEffect(() => {
     if (!session?.user?.id) {
       setProfile(null);
-      return;
+      stopRealtime();
+      return undefined;
     }
-    apiGet('/me').then(({ profile: p }) => setProfile(p)).catch(() => {});
+
+    const unsubProfile = subscribe(cacheKeys.me, (fresh) => setProfile(fresh));
+    // Sequential background refresh: profile -> groups -> each group detail.
+    bootstrapBackgroundSync();
+    startRealtime(session.user.id);
+    const unsubEvents = onRealtimeEvent((event) => {
+      setNotification(event);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setNotification(null), 4500);
+    });
+
+    return () => {
+      unsubProfile();
+      unsubEvents();
+      stopRealtime();
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
   }, [session?.user?.id]);
 
   if (!isConfigured || !supabase) {
     return (
-      <SafeAreaProvider>
-        <View style={styles.center}>
-          <Text style={styles.title}>Setup required</Text>
-          <Text style={styles.message}>
-            Copy mobile/.env.example to mobile/.env and fill in EXPO_PUBLIC_SUPABASE_URL,
-            EXPO_PUBLIC_SUPABASE_ANON_KEY and EXPO_PUBLIC_API_URL. Then restart Expo.
-          </Text>
-        </View>
-      </SafeAreaProvider>
+      <View style={styles.center}>
+        <Text style={styles.title}>Setup required</Text>
+        <Text style={styles.message}>
+          Copy mobile/.env.example to mobile/.env and fill in EXPO_PUBLIC_SUPABASE_URL,
+          EXPO_PUBLIC_SUPABASE_ANON_KEY and EXPO_PUBLIC_API_URL. Then restart Expo.
+        </Text>
+      </View>
     );
   }
 
@@ -120,13 +147,25 @@ export default function App() {
   }
 
   return (
+    <AuthContext.Provider value={{ user: session?.user || null, profile }}>
+      <StatusBar style="dark" />
+      <NavigationContainer theme={navTheme}>
+        {session ? <RootNavigator /> : <AuthScreen />}
+      </NavigationContainer>
+      {notification ? (
+        <View pointerEvents="none" style={[styles.toast, { top: insets.top + 8 }]}>
+          <Ionicons name="notifications-outline" size={18} color={colors.white} />
+          <Text style={styles.toastText} numberOfLines={2}>{notification.message}</Text>
+        </View>
+      ) : null}
+    </AuthContext.Provider>
+  );
+}
+
+export default function App() {
+  return (
     <SafeAreaProvider>
-      <AuthContext.Provider value={{ user: session?.user || null, profile }}>
-        <StatusBar style="dark" />
-        <NavigationContainer theme={navTheme}>
-          {session ? <RootNavigator /> : <AuthScreen />}
-        </NavigationContainer>
-      </AuthContext.Provider>
+      <AppContent />
     </SafeAreaProvider>
   );
 }
@@ -135,4 +174,11 @@ const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, backgroundColor: colors.background },
   title: { fontSize: 22, fontWeight: '800', color: colors.text, marginBottom: 12 },
   message: { fontSize: 15, color: colors.muted, lineHeight: 22, textAlign: 'center' },
+  toast: {
+    position: 'absolute', left: 16, right: 16, zIndex: 99,
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    backgroundColor: colors.primaryDark, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14,
+    shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 8, elevation: 6,
+  },
+  toastText: { color: colors.white, fontSize: 14, fontWeight: '600', flex: 1 },
 });
