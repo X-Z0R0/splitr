@@ -3,5 +3,8 @@ node_modules/
 .expo/
 dist/
 web-build/
+releases/
+*.apk
+*.aab
 *.log
 .DS_Store
