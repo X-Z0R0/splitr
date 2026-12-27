@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { View } from 'react-native';
 import { supabase } from '../lib/supabase';
+import { signInWithGoogle } from '../lib/googleAuth';
 import { colors, spacing } from '../theme';
 import {
   BodyText, ErrorBanner, Field, PrimaryButton, Screen, Title, MutedText,
@@ -14,6 +15,7 @@ export default function AuthScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+  const [googleLoading, setGoogleLoading] = useState(false);
 
   async function submit() {
     setError('');
@@ -50,6 +52,19 @@ export default function AuthScreen() {
     }
   }
 
+  async function handleGoogle() {
+    setError('');
+    setInfo('');
+    setGoogleLoading(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setError(err.message || 'Google sign-in failed.');
+    } finally {
+      setGoogleLoading(false);
+    }
+  }
+
   return (
     <Screen>
       <View style={{ marginTop: 48, marginBottom: 32 }}>
@@ -75,6 +90,9 @@ export default function AuthScreen() {
 
       <PrimaryButton title={mode === 'signup' ? 'Create account' : 'Sign in'}
         onPress={submit} loading={loading} style={{ marginTop: 8 }} />
+
+      <PrimaryButton title="Continue with Google" tone="secondary"
+        onPress={handleGoogle} loading={googleLoading} style={{ marginTop: spacing.sm }} />
 
       <PrimaryButton
         title={mode === 'signup' ? 'Already have an account? Sign in' : 'New here? Create an account'}
