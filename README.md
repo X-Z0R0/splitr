@@ -2,9 +2,21 @@
 
 A self-hosted expense-splitting app for Android. No subscription, no ads, you own the data.
 
-- **Android app**: Expo / React Native (JS)
-- **Backend**: Node.js + Express
-- **Database + Auth**: Supabase (Postgres with Row Level Security)
+Built as a full-stack personal project: secure multi-user auth, group expense tracking in integer cents, equal/exact/percent splits, and automatic debt simplification.
+
+## Architecture
+
+```
+Android app (Expo / React Native)  ──JWT──▶  Express REST API (Node.js, Render)
+        │                                              │
+        └──────── Supabase Auth ───────────────────────┤
+                                                       ▼
+                                     Supabase Postgres + Row Level Security
+```
+
+- **Android app**: Expo SDK 58 / React Native (JS), React Navigation, SecureStore
+- **Backend**: Node.js + Express, helmet, CORS, user-scoped Supabase client
+- **Database + Auth**: Supabase Postgres with RLS, triggers, and atomic SQL RPCs
 - **Cost**: **$0/month** on free tiers (details below)
 
 ## What it does
