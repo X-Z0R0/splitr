@@ -20,11 +20,12 @@ async function addMemberByEmail(db, groupId, email) {
   const normalized = email.trim().toLowerCase();
   // Direct table reads are blocked by RLS until both users share a group,
   // so use a SECURITY DEFINER RPC for exact email lookup.
-  const { data: user, error: lookupError } = await db.rpc('lookup_profile_by_email', { p_email: normalized });
+  const { data: matches, error: lookupError } = await db.rpc('lookup_profile_by_email', { p_email: normalized });
   if (lookupError) throw new HttpError(500, `Failed to look up user: ${lookupError.message}`);
-  if (!user) {
+  if (!matches || matches.length === 0) {
     throw new NotFoundError(`No Splitr account found for ${normalized}. Ask them to sign up and share an invite code instead.`);
   }
+  const user = matches[0];
   const { error: addError } = await db.rpc('add_group_member', {
     p_group_id: groupId,
     p_user_id: user.id,

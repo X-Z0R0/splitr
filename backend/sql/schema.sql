@@ -370,23 +370,20 @@ $$;
 -- Look up a registered user's public profile by exact email.
 -- Needed so group members can invite friends by email before sharing a group (RLS hides profiles otherwise).
 create or replace function public.lookup_profile_by_email(p_email text)
-returns public.profiles
+returns setof public.profiles
 language plpgsql
 stable
 security definer
 set search_path = public
 as $$
-declare
-  v_profile public.profiles;
 begin
   if auth.uid() is null then
     raise exception 'Authentication required';
   end if;
-  select * into v_profile
-    from public.profiles
-   where lower(email) = lower(trim(p_email))
-   limit 1;
-  return v_profile;
+  return query
+    select * from public.profiles
+     where lower(email) = lower(trim(p_email))
+     limit 1;
 end;
 $$;
 
