@@ -113,9 +113,15 @@ router.patch('/groups/:id', async (req, res, next) => {
 
 router.delete('/groups/:id', async (req, res, next) => {
   try {
-    await assertGroupAccess(req.db, req.params.id);
+    const group = await assertGroupAccess(req.db, req.params.id);
+    if (group.created_by !== req.user.id) {
+      throw new HttpError(403, 'Only the group creator can delete this group');
+    }
     const result = await req.db.from('groups').delete().eq('id', req.params.id);
     if (result.error) throw new HttpError(500, result.error.message);
+    if (!result.data || result.data.length === 0) {
+      throw new HttpError(404, 'Group not found');
+    }
     return res.status(204).send();
   } catch (err) {
     return next(err);
