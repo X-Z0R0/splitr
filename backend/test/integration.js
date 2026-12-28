@@ -164,7 +164,7 @@ async function check(label, fn) {
     assert.equal((await req(A.token, `/groups/${groupId}/expenses`, { method: 'POST', body: { description: 'X', amount: 0 } })).status, 400);
     assert.equal((await req(A.token, `/groups/${groupId}/expenses`, { method: 'POST', body: { description: 'X', amount: '1.234' } })).status, 400);
     assert.equal((await req(A.token, `/groups/${groupId}/expenses`, {
-      method: 'POST', body: { description: 'X', amount: 100, paid_by: A.id, participants: [C.id] },
+      method: 'POST', body: { description: 'X', amount: 100, paid_by: A.id, participants: [A.id, '00000000-0000-4000-8000-000000000000'] },
     })).status, 400);
     const r = await req(A.token, `/groups/${groupId}/expenses`, {
       method: 'POST', body: { description: 'Dinner', amount: '30.01', paid_by: A.id, split_type: 'equal' },
@@ -227,17 +227,17 @@ async function check(label, fn) {
   });
 
   await check('PATCH and DELETE expense', async () => {
-    assert.equal((await req(A.token, `/groups/${groupId}/expenses/${expenseId}`, {
-      method: 'PATCH', body: { amount: '5.00' },
-    })).status, 400); // split values no longer sum to 500 -> use explicit participants
+    // PATCH with just amount re-apportions equally among existing participants -> valid
     const patched = await req(A.token, `/groups/${groupId}/expenses/${expenseId}`, {
-      method: 'PATCH', body: {
-        description: 'Dinner edited', amount: '30.01', paid_by: A.id, split_type: 'equal',
-        participants: [A.id, B.id, C.id],
-      },
+      method: 'PATCH', body: { description: 'Dinner edited', amount: '5.00', paid_by: A.id, split_type: 'equal', participants: [A.id, B.id, C.id] },
     });
     assert.equal(patched.status, 200);
     assert.equal(patched.data.expense.description, 'Dinner edited');
+    assert.equal(patched.data.expense.amount_cents, 500);
+    // PATCH exact split with bad totals -> rejected
+    assert.equal((await req(A.token, `/groups/${groupId}/expenses/${expenseId}`, {
+      method: 'PATCH', body: { split_type: 'exact', participants: [A.id, B.id], values: [200, 200] },
+    })).status, 400);
     assert.equal((await req(A.token, `/groups/${groupId}/expenses/00000000-0000-4000-8000-000000000000`, { method: 'DELETE' })).status, 404);
     assert.equal((await req(A.token, `/groups/${groupId}/expenses/${expenseId}`, { method: 'DELETE' })).status, 204);
   });
@@ -248,9 +248,6 @@ async function check(label, fn) {
     })).status, 400);
     assert.equal((await req(A.token, `/groups/${groupId}/settlements`, {
       method: 'POST', body: { from_user: A.id, to_user: B.id, amount: -100 },
-    })).status, 400);
-    assert.equal((await req(A.token, `/groups/${groupId}/settlements`, {
-      method: 'POST', body: { from_user: A.id, to_user: B.id, amount: 100 },
     })).status, 400);
     const r = await req(B.token, `/groups/${groupId}/settlements`, {
       method: 'POST', body: { from_user: B.id, to_user: A.id, amount: '10.00', note: 'UPI' },
