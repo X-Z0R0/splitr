@@ -63,8 +63,16 @@ create table if not exists public.settlements (
   note text,
   settled_at timestamptz not null default now(),
   created_by uuid not null references public.profiles(id) on delete restrict,
+  status text not null default 'confirmed' check (status in ('pending', 'confirmed', 'rejected')),
+  verified_by uuid references public.profiles(id) on delete set null,
+  verified_at timestamptz,
   check (from_user <> to_user)
 );
+
+-- Idempotent upgrade path for databases created before settlement verification.
+alter table public.settlements add column if not exists status text not null default 'confirmed' check (status in ('pending', 'confirmed', 'rejected'));
+alter table public.settlements add column if not exists verified_by uuid references public.profiles(id) on delete set null;
+alter table public.settlements add column if not exists verified_at timestamptz;
 
 create table if not exists public.group_invites (
   code text primary key default upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
@@ -285,7 +293,9 @@ create policy settlements_select_member on public.settlements for select to auth
 
 drop policy if exists settlements_insert_member on public.settlements;
 create policy settlements_insert_member on public.settlements for insert to authenticated
-  with check (public.is_group_member(group_id) and created_by = auth.uid());
+  with check (public.is_group_member(group_id)
+    and created_by = auth.uid()
+    and (status = 'pending' or status = 'confirmed'));
 
 drop policy if exists settlements_delete_member on public.settlements;
 create policy settlements_delete_member on public.settlements for delete to authenticated
@@ -338,12 +348,59 @@ begin
     raise exception 'Group no longer exists';
   end if;
 
+  if exists (select 1 from public.group_members
+              where group_id = v_group_id and user_id = auth.uid()) then
+    return v_group_id; -- already a member; do not burn another use
+  end if;
+
   insert into public.group_members (group_id, user_id)
   values (v_group_id, auth.uid())
   on conflict do nothing;
 
   update public.group_invites set uses = uses + 1 where code = v_invite.code;
   return v_group_id;
+end;
+$$;
+
+-- Confirm or reject a pending settlement. Only the receiving user (to_user)
+-- may respond, and only while the settlement is still pending.
+create or replace function public.respond_to_settlement(p_settlement_id uuid, p_action text)
+returns public.settlements
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_settlement public.settlements%rowtype;
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication required';
+  end if;
+  if p_action not in ('confirm', 'reject') then
+    raise exception 'Action must be confirm or reject';
+  end if;
+
+  select * into v_settlement from public.settlements where id = p_settlement_id for update;
+  if not found then
+    raise exception 'Settlement not found';
+  end if;
+  if not public.is_group_member(v_settlement.group_id, auth.uid()) then
+    raise exception 'Not a member of this group';
+  end if;
+  if v_settlement.to_user <> auth.uid() then
+    raise exception 'Only the receiver can respond to this settlement';
+  end if;
+  if v_settlement.status <> 'pending' then
+    raise exception 'Settlement is no longer pending';
+  end if;
+
+  update public.settlements
+     set status = case when p_action = 'confirm' then 'confirmed' else 'rejected' end,
+         verified_by = auth.uid(),
+         verified_at = now()
+   where id = p_settlement_id;
+
+  return query select * from public.settlements where id = p_settlement_id;
 end;
 $$;
 
@@ -553,6 +610,7 @@ grant execute on function public.shares_group_with(uuid) to authenticated, servi
 grant execute on function public.join_group_by_code(text) to authenticated, service_role;
 grant execute on function public.lookup_profile_by_email(text) to authenticated, service_role;
 grant execute on function public.add_group_member(uuid, uuid) to authenticated, service_role;
+grant execute on function public.respond_to_settlement(uuid, text) to authenticated, service_role;
 grant execute on function public.create_expense(uuid, text, bigint, text, uuid, text, date, text, jsonb) to authenticated, service_role;
 grant execute on function public.update_expense(uuid, text, bigint, uuid, text, date, text, jsonb) to authenticated, service_role;
 

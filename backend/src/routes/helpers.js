@@ -68,6 +68,8 @@ function withMemberNames(items, members) {
   return items.map((item) => ({
     ...item,
     paid_by_name: names.get(item.paid_by) || 'Unknown',
+    from_user_name: item.from_user ? names.get(item.from_user) || 'Unknown' : undefined,
+    to_user_name: item.to_user ? names.get(item.to_user) || 'Unknown' : undefined,
     splits: (item.splits || []).map((s) => ({
       ...s,
       display_name: names.get(s.user_id) || 'Unknown',

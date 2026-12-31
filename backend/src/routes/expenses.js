@@ -3,6 +3,7 @@ const { unwrap, loadGroupContext, withMemberNames, EXPENSE_SELECT } = require('.
 const { HttpError, NotFoundError } = require('../lib/errors');
 const { assert, assertUuid, assertPositiveCents, parseCents, assertDate, assertText } = require('../lib/validate');
 const { computeSplits, SPLIT_TYPES } = require('../lib/splits');
+const { notifyGroupMembers } = require('../lib/liveSocket');
 
 const router = express.Router();
 
@@ -75,7 +76,18 @@ router.post('/groups/:id/expenses', async (req, res, next) => {
     });
     if (error) throw new HttpError(400, error.message);
 
-    return res.status(201).json({ expense: await fetchExpense(req.db, expenseId, ctx.members) });
+    const expense = await fetchExpense(req.db, expenseId, ctx.members);
+    const actorName = ctx.members.find((m) => m.user_id === req.user.id)?.display_name || 'Someone';
+    notifyGroupMembers(ctx.memberIds, {
+      type: 'expense_added',
+      groupId: ctx.group.id,
+      expenseId: expense.id,
+      expense,
+      actorId: req.user.id,
+      message: `${actorName} added expense "${expense.description}" in ${ctx.group.name}`,
+    }, req.user.id);
+
+    return res.status(201).json({ expense });
   } catch (err) {
     return next(err);
   }
@@ -88,15 +100,28 @@ router.patch('/groups/:id/expenses/:expenseId', async (req, res, next) => {
     const existing = ctx.expenses.find((e) => e.id === req.params.expenseId);
     if (!existing) throw new NotFoundError('Expense not found');
 
+    const newAmount = req.body.amount_cents ?? req.body.amount ?? existing.amount_cents;
+    // Carry over the existing split values when the client does not send
+    // new ones: percent splits reuse their percentages, exact splits keep
+    // their shares (only valid when the total amount is unchanged).
+    let values = req.body.values;
+    if (values === undefined && (existing.split_type === 'percent' || existing.split_type === 'exact')) {
+      if (existing.split_type === 'percent') {
+        values = (existing.splits || []).map((s) => s.percent);
+      } else if (parseCents(newAmount, 'amount') === existing.amount_cents) {
+        values = (existing.splits || []).map((s) => s.share_cents);
+      }
+    }
+
     const merged = {
       description: req.body.description ?? existing.description,
-      amount: req.body.amount_cents ?? req.body.amount ?? existing.amount_cents,
+      amount: newAmount,
       paid_by: req.body.paid_by ?? existing.paid_by,
       category: req.body.category ?? existing.category,
       expense_date: req.body.expense_date ?? existing.expense_date,
       split_type: req.body.split_type ?? existing.split_type,
       participants: req.body.participants ?? (existing.splits || []).map((s) => s.user_id),
-      values: req.body.values,
+      values,
     };
     const p = parseExpensePayload(merged, ctx, req.user.id);
 
@@ -112,7 +137,17 @@ router.patch('/groups/:id/expenses/:expenseId', async (req, res, next) => {
     });
     if (error) throw new HttpError(400, error.message);
 
-    return res.json({ expense: await fetchExpense(req.db, existing.id, ctx.members) });
+    const expense = await fetchExpense(req.db, existing.id, ctx.members);
+    const actorName = ctx.members.find((m) => m.user_id === req.user.id)?.display_name || 'Someone';
+    notifyGroupMembers(ctx.memberIds, {
+      type: 'expense_updated',
+      groupId: ctx.group.id,
+      expenseId: expense.id,
+      expense,
+      message: `${actorName} updated expense "${expense.description}" in ${ctx.group.name}`,
+    }, req.user.id);
+
+    return res.json({ expense });
   } catch (err) {
     return next(err);
   }
@@ -122,11 +157,19 @@ router.delete('/groups/:id/expenses/:expenseId', async (req, res, next) => {
   try {
     const ctx = await loadGroupContext(req.db, req.params.id, req.user.id);
     assertUuid(req.params.expenseId, 'expense_id');
-    if (!ctx.expenses.some((e) => e.id === req.params.expenseId)) {
+    const existing = ctx.expenses.find((e) => e.id === req.params.expenseId);
+    if (!existing) {
       throw new NotFoundError('Expense not found');
     }
     const result = await req.db.from('expenses').delete().eq('id', req.params.expenseId);
     if (result.error) throw new HttpError(500, result.error.message);
+    const actorName = ctx.members.find((m) => m.user_id === req.user.id)?.display_name || 'Someone';
+    notifyGroupMembers(ctx.memberIds, {
+      type: 'expense_deleted',
+      groupId: ctx.group.id,
+      expenseId: existing.id,
+      message: `${actorName} removed expense "${existing.description}" from ${ctx.group.name}`,
+    }, req.user.id);
     return res.status(204).send();
   } catch (err) {
     return next(err);

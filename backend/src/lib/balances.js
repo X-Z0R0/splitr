@@ -24,6 +24,9 @@ function computeBalances({ memberIds = [], expenses = [], settlements = [] }) {
   }
 
   for (const settlement of settlements) {
+    // Pending and rejected settlements are not real money movement yet —
+    // only confirmed ones count toward balances.
+    if (settlement.status && settlement.status !== 'confirmed') continue;
     // from_user paid to_user back, so from_user's debt decreases.
     add(settlement.from_user, settlement.amount_cents);
     add(settlement.to_user, -settlement.amount_cents);
