@@ -3,14 +3,13 @@ import { View } from 'react-native';
 import { supabase } from '../lib/supabase';
 import { signInWithGoogle, signInWithGoogleNative, googleNativeAvailable } from '../lib/googleAuth';
 import { useAuth } from '../lib/authContext';
-import { normalizeHostUrl } from '../lib/localSession';
 import { colors, spacing } from '../theme';
 import {
   BodyText, ErrorBanner, Field, PrimaryButton, Screen, Title, MutedText,
 } from '../components/UI';
 
 export default function AuthScreen() {
-  const { loginLocal } = useAuth();
+  const { enterOffline } = useAuth();
   const [mode, setMode] = useState('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -19,11 +18,6 @@ export default function AuthScreen() {
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [googleLoading, setGoogleLoading] = useState(false);
-
-  // Hotspot / local mode state
-  const [hostUrl, setHostUrl] = useState('http://192.168.43.1:3000');
-  const [localName, setLocalName] = useState('');
-  const [localLoading, setLocalLoading] = useState(false);
 
   const cloudConfigured = Boolean(supabase);
 
@@ -92,43 +86,6 @@ export default function AuthScreen() {
     }
   }
 
-  async function handleLocal() {
-    setError('');
-    setInfo('');
-    const host = normalizeHostUrl(hostUrl);
-    const name = localName.trim();
-    if (!host) return setError('Enter the host address (e.g. http://192.168.43.1:3000).');
-    if (name.length < 1 || name.length > 40) return setError('Enter your name (1–40 characters).');
-
-    setLocalLoading(true);
-    try {
-      // Remember the last host used on this phone.
-      const response = await fetch(`${host}/api/auth/local-register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ display_name: name }),
-      });
-      let payload = {};
-      try { payload = await response.json(); } catch {}
-      if (!response.ok) {
-        throw new Error(payload.error || `Host unreachable (${response.status}). Check the host address and that both phones share the hotspot Wi-Fi.`);
-      }
-      const token = payload?.session?.access_token;
-      const user = payload?.user;
-      if (!token || !user?.id) throw new Error('Host did not return a session. Is the backend running with SPLITR_MODE=local?');
-      await loginLocal({ hostUrl: host, token, user });
-      // App switches to the main UI automatically via AuthContext.
-    } catch (err) {
-      // Network failures (host offline / wrong IP) land here.
-      const msg = err && err.message ? err.message : 'Could not reach the hotspot host.';
-      setError(/fetch|network/i.test(msg)
-        ? 'Could not reach the host. Make sure the host phone has the backend running (SPLITR_MODE=local), the hotspot is on, and this phone is connected to it.'
-        : msg);
-    } finally {
-      setLocalLoading(false);
-    }
-  }
-
   return (
     <Screen>
       <View style={{ marginTop: 48, marginBottom: 32 }}>
@@ -177,15 +134,13 @@ export default function AuthScreen() {
       )}
 
       <View style={{ marginTop: spacing.lg, paddingTop: spacing.md, borderTopWidth: 1, borderTopColor: colors.border }}>
-        <BodyText style={{ fontWeight: '700', marginBottom: 4 }}>Hotspot mode (offline)</BodyText>
+        <BodyText style={{ fontWeight: '700', marginBottom: 4 }}>Offline mode (hotspot, no internet)</BodyText>
         <MutedText style={{ marginBottom: spacing.md }}>
-          Connect to the host phone's hotspot. The host runs Splitr locally — no internet needed.
+          Phones connect directly over Wi-Fi/hotspot and sync transactions with each other.
+          No server, no Termux, no accounts.
         </MutedText>
-        <Field label="Host address" value={hostUrl} onChangeText={setHostUrl}
-          placeholder="http://192.168.43.1:3000" autoCapitalize="none" keyboardType="url" />
-        <Field label="Your name" value={localName} onChangeText={setLocalName}
-          placeholder="e.g. Asha" autoCapitalize="words" />
-        <PrimaryButton title="Connect to hotspot host" onPress={handleLocal} loading={localLoading} />
+        <PrimaryButton title="Create group (host)" onPress={() => enterOffline('create')} />
+        <PrimaryButton title="Join group" tone="secondary" onPress={() => enterOffline('join')} style={{ marginTop: spacing.sm }} />
       </View>
 
       <MutedText style={{ textAlign: 'center', marginTop: 28 }}>
