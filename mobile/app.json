@@ -7,11 +7,6 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "splash": {
-      "image": "./assets/splash.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#4F46E5"
-    },
     "android": {
       "package": "com.personalsplitr.app",
       "versionCode": 1,
@@ -28,7 +23,23 @@
     "plugins": [
       "expo-secure-store",
       "expo-status-bar",
-      "expo-web-browser"
+      "expo-web-browser",
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#4F46E5"
+        }
+      ],
+      [
+        "@react-native-google-signin/google-signin",
+        {
+          "appName": "Splitr",
+          "iosUrlScheme": "com.googleusercontent.apps.000000000000-0000000000000000000000000000"
+        }
+      ]
     ],
     "owner": "deepak2332004"
   }

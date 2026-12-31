@@ -54,8 +54,14 @@ export function BodyText({ children, style }) {
   return <Text style={[styles.body, style]}>{children}</Text>;
 }
 
-export function MutedText({ children, style }) {
-  return <Text style={[styles.muted, style]}>{children}</Text>;
+export function MutedText({ children, style, onPress }) {
+  const text = <Text style={[styles.muted, style]}>{children}</Text>;
+  if (!onPress) return text;
+  return (
+    <Pressable onPress={onPress} style={({ pressed }) => [pressed && { opacity: 0.6 }]}>
+      {text}
+    </Pressable>
+  );
 }
 
 export function Field({ label, value, onChangeText, placeholder, keyboardType, autoCapitalize, multiline, secureTextEntry, maxLength, style }) {

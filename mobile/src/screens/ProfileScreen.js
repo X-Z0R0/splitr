@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { apiGet, apiPatch } from '../api/client';
 import { supabase } from '../lib/supabase';
+import { signOutWithGoogle } from '../lib/googleAuth';
 import { spacing } from '../theme';
 import {
   Avatar, BodyText, Card, ErrorBanner, Field, MutedText, PrimaryButton, Screen, Title,
@@ -55,7 +56,11 @@ export default function ProfileScreen() {
         </Card>
       )}
       <PrimaryButton title="Sign out" tone="secondary" style={{ marginTop: spacing.lg }}
-        onPress={() => supabase.auth.signOut()} />
+        onPress={async () => {
+          // Clear the native Google account (best-effort) and the Supabase session.
+          signOutWithGoogle();
+          if (supabase) await supabase.auth.signOut();
+        }} />
       <MutedText style={{ textAlign: 'center', marginTop: spacing.lg }}>
         Splitr · Personal expense splitting
       </MutedText>
