@@ -159,7 +159,7 @@ git push origin v1.0.1
 
 The workflow uses an ephemeral self-signed keystore each run, which is fine for sideloading. If you later publish to Google Play, keep a persistent keystore in GitHub Secrets instead.
 
-Prebuilt APK: [Releases → v1.0.0](https://github.com/X-Z0R0/splitr/releases/latest).
+Prebuilt APK: [latest release](https://github.com/deepak2332004/splitr/releases/latest).
 
 ## Step 5 — Using the app
 
