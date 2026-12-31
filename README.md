@@ -89,9 +89,18 @@ Take occasional SQL dumps from Supabase Dashboard (or `pg_dump`) and store them 
 cd backend
 cp .env.example .env        # fill in the three Supabase values
 npm install
-npm test                    # 12 unit tests for split/balance math
+npm test                    # 23 automated tests: endpoints, split/balance math, live WebSocket
 npm start                   # http://localhost:3000/health
 ```
+
+**Hotspot/offline mode (no Supabase needed):**
+
+```bash
+SPLITR_MODE=local SPLITR_LOCAL_DB_PATH=./data/splitr-local.json npm start
+```
+
+Runs the whole API against a JSON file on the device (data persists across restarts).
+See [Hotspot / offline mode](#hotspot--offline-modefree) below.
 
 ## Step 3 — Deploy the backend free on Render
 
@@ -167,3 +176,44 @@ Prebuilt APK: [Releases → v1.0.0](https://github.com/X-Z0R0/splitr/releases/la
 - `service_role` key stays on the server only; its sole use is validating the caller's JWT.
 - Expense creation/update happens in atomic `SECURITY DEFINER` RPCs that verify membership and split totals; a deferred Postgres constraint trigger is a second line of defense.
 - CORS defaults to `*` for personal use; set `CORS_ORIGIN` to your exact origin if desired.
+
+## Hotspot / offline mode (free)
+
+Splitr can run **without the internet**: one phone (the "host") runs the backend in
+local mode on a JSON file, and every other phone on the same Wi‑Fi hotspot talks
+to it directly over the LAN.
+
+### 1. Host device (Android with [Termux](https://termux.com) — iOS cannot run a server)
+
+```bash
+# install once
+pkg install nodejs git
+git clone https://github.com/X-Z0R0/splitr
+cd splitr/backend && npm install
+
+# run the server on port 3000 (data in ./data/splitr-local.json)
+SPLITR_MODE=local SPLITR_LOCAL_DB_PATH=$PWD/data/splitr-local.json npm start
+```
+
+Start a personal hotspot on the host phone and note its Wi‑Fi IP
+(`ip addr` in Termux — usually `192.168.43.1`). Keep the app in the foreground
+(or `termux-wake-lock`) so Android doesn't freeze it.
+
+### 2. Member devices
+
+Point the app's **Host URL** field at `http://192.168.43.1:3000` (same hotspot),
+pick a name, and sign in — the app calls `POST /api/auth/local-register` and
+stores the returned access token. No Google account, no Supabase, no internet.
+
+- Live updates over the hotspot: the same `/ws` WebSocket server runs in local
+  mode, so expense/settlement toasts reach other members instantly.
+- Invite codes, email-add, balances, settlement verification — everything works
+  against the host's JSON file, with the same RLS-equivalent rules.
+
+### 3. End of day
+
+- The host's data lives in `backend/data/splitr-local.json` (auto-saved after
+  every change, flushed on shutdown).
+- To carry the group into the cloud, re-run the Supabase migration in the
+  SQL editor and sync by re-adding the group/expenses in the cloud app, or
+  export/import the JSON file between hosts.

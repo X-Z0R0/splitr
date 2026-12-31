@@ -10,3 +10,6 @@ mobile/ios/
 *.aab
 *.log
 .DS_Store
+
+# Local (hotspot) mode JSON database
+backend/data/

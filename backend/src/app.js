@@ -2,6 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const config = require('./config');
+const supabase = require('./supabase');
 const { requireAuth } = require('./middleware/auth');
 const { HttpError } = require('./lib/errors');
 
@@ -19,7 +20,28 @@ function createApp() {
   }));
   app.use(express.json({ limit: '100kb' }));
 
-  app.get('/health', (req, res) => res.json({ ok: true, service: 'splitr-api' }));
+  app.get('/health', (req, res) => res.json({ ok: true, service: 'splitr-api', mode: config.mode }));
+
+  // Hotspot/offline mode: local account creation. Unauthenticated by design —
+  // there is no Supabase in this mode, tokens are minted by this process.
+  if (config.isLocal) {
+    app.post('/api/auth/local-register', (req, res, next) => {
+      try {
+        const displayName = String((req.body && req.body.display_name) || '').trim();
+        if (displayName.length < 1 || displayName.length > 40) {
+          throw new HttpError(400, 'display_name must be 1-40 characters');
+        }
+        const email = req.body && req.body.email ? String(req.body.email).trim().toLowerCase() : null;
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          throw new HttpError(400, 'email must be a valid address (or omit it)');
+        }
+        const result = supabase.admin.localCreateUser({ display_name: displayName, email });
+        return res.status(201).json(result);
+      } catch (err) {
+        return next(err);
+      }
+    });
+  }
 
   app.use('/api', requireAuth);
   app.use('/api', meRoutes);
