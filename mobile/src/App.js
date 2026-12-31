@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { NavigationContainer, DefaultTheme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
@@ -7,15 +7,15 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 
-import { isConfigured } from './config';
 import { supabase } from './lib/supabase';
 import { AuthContext } from './lib/authContext';
-import { readCache, writeCache, clearCache, cacheKeys } from './lib/cache';
+import { readCache, cacheKeys } from './lib/cache';
 import { subscribe } from './lib/cacheEvents';
 import { bootstrapBackgroundSync } from './lib/bootstrap';
 import { startRealtime, stopRealtime, onRealtimeEvent } from './lib/realtime';
 import { startLiveSocket, stopLiveSocket } from './lib/websocket';
-import { tryAutoGoogleSignIn } from './lib/googleAuth';
+import { tryAutoGoogleSignIn, signOutWithGoogle } from './lib/googleAuth';
+import { getLocalSession, setLocalSession, clearLocalSession } from './lib/localSession';
 import { colors } from './theme';
 import { LoadingState } from './components/UI';
 
@@ -87,38 +87,73 @@ function RootNavigator() {
 
 function AppContent() {
   const insets = useSafeAreaInsets();
-  const [session, setSession] = useState(undefined);
+  const [session, setSession] = useState(null); // Supabase session (cloud mode)
+  const [localSession, setLocalSessionState] = useState(null); // hotspot/local session
+  const [booted, setBooted] = useState(false);
   const [profile, setProfile] = useState(null);
   const [notification, setNotification] = useState(null);
   const timerRef = useRef(null);
 
   useEffect(() => {
-    if (!supabase) return undefined;
+    let unsubscribe;
     (async () => {
-      // Show cached profile immediately, before network/auth checks finish.
-      const cached = await readCache(cacheKeys.me);
-      if (cached) setProfile(cached);
-      const { data } = await supabase.auth.getSession();
-      setSession(data.session ?? null);
+      try {
+        // Show cached profile immediately, before network/auth checks finish.
+        const cached = await readCache(cacheKeys.me);
+        if (cached) setProfile(cached);
 
-      // Native Google one-tap: if this phone has a Google account and the
-      // user signed in with Google before, sign in silently on launch.
-      if (!data.session) {
-        try {
-          await tryAutoGoogleSignIn();
-        } catch {
-          // no-op: fall through to the normal sign-in screen
+        // Hotspot/local session from a previous visit.
+        const storedLocal = await getLocalSession().catch(() => null);
+        if (storedLocal) setLocalSessionState(storedLocal);
+
+        if (supabase) {
+          const { data } = await supabase.auth.getSession();
+          setSession(data.session ?? null);
+
+          // Native Google one-tap: if this phone has a Google account and the
+          // user signed in with Google before, sign in silently on launch.
+          if (!data.session) {
+            try {
+              await tryAutoGoogleSignIn();
+            } catch {
+              // no-op: fall through to the normal sign-in screen
+            }
+          }
+
+          const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, next) => {
+            setSession(next);
+          });
+          unsubscribe = () => subscription.unsubscribe();
         }
+      } catch {
+        // Boot continues to the sign-in screen either way.
+      } finally {
+        setBooted(true);
       }
     })();
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, next) => {
-      setSession(next);
-    });
-    return () => subscription.unsubscribe();
+    return () => { if (unsubscribe) unsubscribe(); };
+  }, []);
+
+  const effectiveUser = session?.user || localSession?.user || null;
+  const effectiveUserId = effectiveUser?.id || null;
+
+  const loginLocal = useCallback(async (next) => {
+    await setLocalSession(next);
+    setLocalSessionState(next);
+  }, []);
+
+  const logout = useCallback(async () => {
+    await clearLocalSession().catch(() => {});
+    setLocalSessionState(null);
+    setSession(null);
+    signOutWithGoogle().catch(() => {});
+    if (supabase) {
+      try { await supabase.auth.signOut(); } catch {}
+    }
   }, []);
 
   useEffect(() => {
-    if (!session?.user?.id) {
+    if (!effectiveUserId) {
       setProfile(null);
       stopRealtime();
       stopLiveSocket();
@@ -128,7 +163,7 @@ function AppContent() {
     const unsubProfile = subscribe(cacheKeys.me, (fresh) => setProfile(fresh));
     // Sequential background refresh: profile -> groups -> each group detail.
     bootstrapBackgroundSync();
-    startRealtime(session.user.id);
+    startRealtime(effectiveUserId);
     startLiveSocket();
     const unsubEvents = onRealtimeEvent((event) => {
       setNotification(event);
@@ -143,29 +178,17 @@ function AppContent() {
       stopLiveSocket();
       if (timerRef.current) clearTimeout(timerRef.current);
     };
-  }, [session?.user?.id]);
+  }, [effectiveUserId]);
 
-  if (!isConfigured || !supabase) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.title}>Setup required</Text>
-        <Text style={styles.message}>
-          Copy mobile/.env.example to mobile/.env and fill in EXPO_PUBLIC_SUPABASE_URL,
-          EXPO_PUBLIC_SUPABASE_ANON_KEY and EXPO_PUBLIC_API_URL. Then restart Expo.
-        </Text>
-      </View>
-    );
-  }
-
-  if (session === undefined) {
+  if (!booted) {
     return <LoadingState label="Starting Splitr…" />;
   }
 
   return (
-    <AuthContext.Provider value={{ user: session?.user || null, profile }}>
+    <AuthContext.Provider value={{ user: effectiveUser, profile, localSession, loginLocal, logout }}>
       <StatusBar style="dark" />
       <NavigationContainer theme={navTheme}>
-        {session ? <RootNavigator /> : <AuthScreen />}
+        {effectiveUser ? <RootNavigator /> : <AuthScreen />}
       </NavigationContainer>
       {notification ? (
         <View pointerEvents="none" style={[styles.toast, { top: insets.top + 8 }]}>
@@ -186,9 +209,6 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, backgroundColor: colors.background },
-  title: { fontSize: 22, fontWeight: '800', color: colors.text, marginBottom: 12 },
-  message: { fontSize: 15, color: colors.muted, lineHeight: 22, textAlign: 'center' },
   toast: {
     position: 'absolute', left: 16, right: 16, zIndex: 99,
     flexDirection: 'row', alignItems: 'center', gap: 10,

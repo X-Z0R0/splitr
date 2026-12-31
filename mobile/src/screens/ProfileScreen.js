@@ -3,12 +3,14 @@ import { View } from 'react-native';
 import { apiGet, apiPatch } from '../api/client';
 import { supabase } from '../lib/supabase';
 import { signOutWithGoogle } from '../lib/googleAuth';
+import { useAuth } from '../lib/authContext';
 import { spacing } from '../theme';
 import {
   Avatar, BodyText, Card, ErrorBanner, Field, MutedText, PrimaryButton, Screen, Title,
 } from '../components/UI';
 
 export default function ProfileScreen() {
+  const { logout, localSession } = useAuth();
   const [profile, setProfile] = useState(null);
   const [name, setName] = useState('');
   const [saving, setSaving] = useState(false);
@@ -57,10 +59,18 @@ export default function ProfileScreen() {
       )}
       <PrimaryButton title="Sign out" tone="secondary" style={{ marginTop: spacing.lg }}
         onPress={async () => {
-          // Clear the native Google account (best-effort) and the Supabase session.
-          signOutWithGoogle();
-          if (supabase) await supabase.auth.signOut();
+          if (logout) {
+            await logout();
+          } else {
+            signOutWithGoogle();
+            if (supabase) await supabase.auth.signOut();
+          }
         }} />
+      {localSession ? (
+        <MutedText style={{ textAlign: 'center', marginTop: spacing.sm }}>
+          Hotspot session · host {localSession.hostUrl}
+        </MutedText>
+      ) : null}
       <MutedText style={{ textAlign: 'center', marginTop: spacing.lg }}>
         Splitr · Personal expense splitting
       </MutedText>
