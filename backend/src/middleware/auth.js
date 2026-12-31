@@ -12,7 +12,9 @@ async function requireAuth(req, res, next) {
 
     req.user = data.user;
     // Every database call uses this user-scoped client so Supabase RLS applies.
+    // (In local/hotspot mode the client is bound to the JSON-file DB; null means the token is unknown.)
     req.db = forUser(token);
+    if (!req.db) throw new HttpError(401, 'Invalid or expired session');
     return next();
   } catch (err) {
     return next(err);
