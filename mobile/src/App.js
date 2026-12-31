@@ -14,6 +14,8 @@ import { readCache, writeCache, clearCache, cacheKeys } from './lib/cache';
 import { subscribe } from './lib/cacheEvents';
 import { bootstrapBackgroundSync } from './lib/bootstrap';
 import { startRealtime, stopRealtime, onRealtimeEvent } from './lib/realtime';
+import { startLiveSocket, stopLiveSocket } from './lib/websocket';
+import { tryAutoGoogleSignIn } from './lib/googleAuth';
 import { colors } from './theme';
 import { LoadingState } from './components/UI';
 
@@ -98,6 +100,16 @@ function AppContent() {
       if (cached) setProfile(cached);
       const { data } = await supabase.auth.getSession();
       setSession(data.session ?? null);
+
+      // Native Google one-tap: if this phone has a Google account and the
+      // user signed in with Google before, sign in silently on launch.
+      if (!data.session) {
+        try {
+          await tryAutoGoogleSignIn();
+        } catch {
+          // no-op: fall through to the normal sign-in screen
+        }
+      }
     })();
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, next) => {
       setSession(next);
@@ -109,6 +121,7 @@ function AppContent() {
     if (!session?.user?.id) {
       setProfile(null);
       stopRealtime();
+      stopLiveSocket();
       return undefined;
     }
 
@@ -116,6 +129,7 @@ function AppContent() {
     // Sequential background refresh: profile -> groups -> each group detail.
     bootstrapBackgroundSync();
     startRealtime(session.user.id);
+    startLiveSocket();
     const unsubEvents = onRealtimeEvent((event) => {
       setNotification(event);
       if (timerRef.current) clearTimeout(timerRef.current);
@@ -126,6 +140,7 @@ function AppContent() {
       unsubProfile();
       unsubEvents();
       stopRealtime();
+      stopLiveSocket();
       if (timerRef.current) clearTimeout(timerRef.current);
     };
   }, [session?.user?.id]);

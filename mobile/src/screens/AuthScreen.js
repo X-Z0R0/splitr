@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { View } from 'react-native';
 import { supabase } from '../lib/supabase';
-import { signInWithGoogle } from '../lib/googleAuth';
+import { signInWithGoogle, signInWithGoogleNative, googleNativeAvailable } from '../lib/googleAuth';
 import { colors, spacing } from '../theme';
 import {
   BodyText, ErrorBanner, Field, PrimaryButton, Screen, Title, MutedText,
@@ -57,10 +57,25 @@ export default function AuthScreen() {
     setInfo('');
     setGoogleLoading(true);
     try {
+      // Native one-tap on Android/iOS dev builds; browser OAuth elsewhere.
+      if (googleNativeAvailable()) {
+        try {
+          await signInWithGoogleNative();
+          setGoogleLoading(false);
+          return;
+        } catch (nativeErr) {
+          // Not cancelled and not a "no account" case -> let the user try the browser flow.
+          if (/cancelled|canceled/i.test(String(nativeErr.message || nativeErr))) {
+            setGoogleLoading(false);
+            setError(nativeErr.message);
+            return;
+          }
+        }
+      }
       await signInWithGoogle();
+      setGoogleLoading(false);
     } catch (err) {
       setError(err.message || 'Google sign-in failed.');
-    } finally {
       setGoogleLoading(false);
     }
   }

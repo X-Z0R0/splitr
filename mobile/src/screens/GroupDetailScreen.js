@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { Alert, RefreshControl, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
-import { apiDelete, apiGet } from '../api/client';
+import { apiDelete, apiGet, apiPost } from '../api/client';
 import { formatDate, formatMoney } from '../lib/format';
 import { useAuth } from '../lib/authContext';
 import { colors, spacing } from '../theme';
@@ -52,6 +52,44 @@ export default function GroupDetailScreen({ navigation, route }) {
         onPress: async () => {
           try {
             await apiDelete(`/groups/${groupId}/${kind === 'expense' ? 'expenses' : 'settlements'}/${id}`);
+            load(true);
+          } catch (err) {
+            setError(err.message);
+          }
+        },
+      },
+    ]);
+  }
+
+  async function respond(settlement, action) {
+    if (action === 'reject') {
+      Alert.alert('Reject this payment?', 'The sender will be notified and it will not count toward balances.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Reject', style: 'destructive', onPress: () => doRespond(settlement, action) },
+      ]);
+      return;
+    }
+    doRespond(settlement, action);
+  }
+
+  async function doRespond(settlement, action) {
+    try {
+      await apiPost(`/groups/${groupId}/settlements/${settlement.id}/respond`, { action });
+      load(true);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  function confirmDeleteSettlement(id) {
+    Alert.alert('Delete payment record?', 'Only delete a payment if it was recorded in error.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await apiDelete(`/groups/${groupId}/settlements/${id}`);
             load(true);
           } catch (err) {
             setError(err.message);
@@ -199,21 +237,54 @@ export default function GroupDetailScreen({ navigation, route }) {
             data.settlements.length === 0 ? (
               <EmptyState title="No payments recorded" subtitle="Record a payment when someone settles their debt." />
             ) : (
-              data.settlements.map((s) => (
-                <Card key={s.id} onPress={() => confirmDelete('settlement', s.id)}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                    <View style={{ flex: 1 }}>
-                      <BodyText style={{ fontWeight: '700' }}>
-                        {s.from_user_name} → {s.to_user_name}
-                      </BodyText>
-                      <MutedText>{formatDate(s.settled_at)}{s.note ? ` · ${s.note}` : ''}</MutedText>
+              data.settlements.map((s) => {
+                const status = s.status || 'confirmed';
+                const isReceiver = s.to_user === user.id;
+                const isPendingMine = status === 'pending' && isReceiver;
+                return (
+                  <Card key={s.id} style={{ marginBottom: spacing.sm }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                      <View style={{ flex: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <BodyText style={{ fontWeight: '700' }}>
+                            {s.from_user_name} → {s.to_user_name}
+                          </BodyText>
+                          {status === 'pending' ? (
+                            <Badge>pending</Badge>
+                          ) : status === 'rejected' ? (
+                            <Badge tone="negative">rejected</Badge>
+                          ) : null}
+                        </View>
+                        <MutedText>{formatDate(s.settled_at)}{s.note ? ` · ${s.note}` : ''}</MutedText>
+                        {status === 'pending' ? (
+                          <MutedText style={{ marginTop: 4 }}>
+                            {isReceiver
+                              ? 'Waiting for you to verify this payment'
+                              : 'Waiting for the receiver to verify'}
+                          </MutedText>
+                        ) : null}
+                      </View>
+                      <View style={{ marginLeft: 8 }}>
+                        <BodyText style={{ fontWeight: '700', color: status === 'rejected' ? colors.muted : colors.positive }}>
+                          {formatMoney(s.amount_cents, currency)}
+                        </BodyText>
+                      </View>
                     </View>
-                    <BodyText style={{ fontWeight: '700', color: colors.positive }}>
-                      {formatMoney(s.amount_cents, currency)}
-                    </BodyText>
-                  </View>
-                </Card>
-              ))
+                    {isPendingMine ? (
+                      <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: 10 }}>
+                        <PrimaryButton title="Verify payment" style={{ flex: 1, paddingVertical: 8, paddingHorizontal: 12 }}
+                          onPress={() => respond(s, 'confirm')} />
+                        <PrimaryButton title="Reject" tone="secondary" style={{ flex: 1, paddingVertical: 8, paddingHorizontal: 12 }}
+                          onPress={() => respond(s, 'reject')} />
+                      </View>
+                    ) : (
+                      <MutedText style={{ marginTop: 8, textAlign: 'right' }} onPress={() => confirmDeleteSettlement(s.id)}>
+                        Delete record
+                      </MutedText>
+                    )}
+                  </Card>
+                );
+              })
             )
           ) : null}
         </>

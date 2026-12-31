@@ -6,18 +6,67 @@ let channel = null;
 let currentUserId = null;
 const listeners = new Set();
 
+// ---------------------------------------------------------------------------
+// Cross-source de-duplication
+//
+// The same database change can arrive twice: once via Supabase Realtime and
+// once via the /ws notification server. Both sources are de-duplicated by
+// entity id inside a 10-second window, so the user sees one toast per change.
+// ---------------------------------------------------------------------------
+const DEDUPE_WINDOW_MS = 10000;
+const recentEvents = new Map(); // dedupeKey -> timestamp
+
+export function notifyRealtimeEvent(event) {
+  const now = Date.now();
+  for (const [key, ts] of recentEvents) {
+    if (now - ts > DEDUPE_WINDOW_MS) recentEvents.delete(key);
+  }
+  if (event.dedupeKey) {
+    if (recentEvents.has(event.dedupeKey)) return false;
+    recentEvents.set(event.dedupeKey, now);
+  }
+  for (const listener of [...listeners]) {
+    try { listener(event); } catch {}
+  }
+  return true;
+}
+
 export function onRealtimeEvent(listener) {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-function broadcast(event) {
-  for (const listener of [...listeners]) {
-    try { listener(event); } catch {}
+// Supabase Realtime side: key by the changed row's entity id.
+export function dedupeKeyFor(type, row) {
+  return `${type}:${(row && (row.id || row.user_id)) || ''}`;
+}
+
+// /ws side: key by the notification payload's entity id.
+export function wsDedupeKey(kind, payload) {
+  switch (kind) {
+    case 'expense_added':
+    case 'expense_updated':
+    case 'expense_deleted':
+      return `${kind}:${payload.expenseId || ''}`;
+    case 'settlement_added':
+    case 'settlement_pending':
+      return `settlement_added:${payload.settlementId || ''}`;
+    case 'settlement_confirmed':
+    case 'settlement_rejected':
+      return `settlement_updated:${payload.settlementId || ''}`;
+    case 'settlement_deleted':
+      return `settlement_deleted:${payload.settlementId || ''}`;
+    case 'member_added':
+      return `member_added:${(payload.member && (payload.member.id || payload.member.user_id)) || ''}`;
+    default:
+      return null; // unknown kinds: always notify
   }
 }
 
-async function refreshGroup(groupId) {
+/**
+ * Refresh cached group detail + groups list (used after any live event).
+ */
+export async function refreshGroupCache(groupId) {
   const detail = await apiGet(`/groups/${groupId}`);
   await writeCache(cacheKeys.group(groupId), detail);
   const { groups } = await apiGet('/groups');
@@ -47,12 +96,12 @@ async function handleChange(type, payload) {
     const actorId = row.created_by || row.paid_by || row.user_id;
     const actorName = cachedDetail?.members?.find((m) => m.user_id === actorId)?.display_name || 'A member';
 
-    const { detail } = await refreshGroup(groupId);
+    // Cache refresh happens regardless; the toast is skipped for our own changes.
+    refreshGroupCache(groupId).catch(() => {});
 
-    // Don't show a toast for changes the current user just made themselves.
     if (isActor && type !== 'member_added') return;
 
-    const currency = group.currency || detail?.group?.currency || 'USD';
+    const currency = group.currency || cachedDetail?.group?.currency || 'USD';
     const amount = row.amount_cents != null
       ? new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(row.amount_cents / 100)
       : '';
@@ -81,7 +130,7 @@ async function handleChange(type, payload) {
         return;
     }
 
-    broadcast({ type, groupId, message });
+    notifyRealtimeEvent({ type, dedupeKey: dedupeKeyFor(type, row), groupId, message });
   } catch {
     // Realtime is best-effort; cached polling still keeps state fresh.
   }

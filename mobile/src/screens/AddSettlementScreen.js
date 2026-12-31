@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View } from 'react-native';
+import { Alert, View } from 'react-native';
 import { apiPost } from '../api/client';
 import { formatMoney, parseMoneyInput } from '../lib/format';
 import { useAuth } from '../lib/authContext';
@@ -29,13 +29,19 @@ export default function AddSettlementScreen({ navigation, route }) {
 
     setLoading(true);
     try {
-      await apiPost(`/groups/${groupId}/settlements`, {
+      const result = await apiPost(`/groups/${groupId}/settlements`, {
         from_user: fromUser,
         to_user: toUser,
         amount_cents: amountCents,
         note: note.trim() || null,
       });
+      const pending = result?.settlement?.status === 'pending';
       navigation.goBack();
+      if (pending) {
+        // The group screen will show the pending badge; a brief alert keeps
+        // the "waiting for verification" state obvious right after recording.
+        Alert.alert('Payment recorded', 'It stays pending until the receiver verifies it. Balances update once verified.');
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -49,6 +55,13 @@ export default function AddSettlementScreen({ navigation, route }) {
       <MutedText style={{ marginTop: 4, marginBottom: spacing.md }}>
         Log money that was already paid back (UPI, cash, bank transfer…).
       </MutedText>
+      {fromUser === user.id && toUser && toUser !== user.id ? (
+        <View style={{ backgroundColor: '#FFFBEB', borderRadius: 10, padding: 12, marginBottom: spacing.md }}>
+          <BodyText style={{ color: '#92400E' }}>
+            You're recording your own payment — it stays pending until the receiver verifies it.
+          </BodyText>
+        </View>
+      ) : null}
       {suggested ? (
         <View style={{ backgroundColor: '#EEF2FF', borderRadius: 10, padding: 12, marginBottom: spacing.md }}>
           <BodyText style={{ color: '#4F46E5' }}>
