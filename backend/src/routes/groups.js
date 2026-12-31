@@ -2,6 +2,7 @@ const express = require('express');
 const { unwrap, loadGroupContext, withMemberNames } = require('./helpers');
 const { HttpError, NotFoundError, ValidationError } = require('../lib/errors');
 const { assert, assertUuid, assertCurrency, assertText } = require('../lib/validate');
+const { notifyGroupMembers } = require('../lib/liveSocket');
 
 const router = express.Router();
 
@@ -119,9 +120,8 @@ router.delete('/groups/:id', async (req, res, next) => {
     }
     const result = await req.db.from('groups').delete().eq('id', req.params.id);
     if (result.error) throw new HttpError(500, result.error.message);
-    if (!result.data || result.data.length === 0) {
-      throw new HttpError(404, 'Group not found');
-    }
+    // supabase-js delete() returns data:null even on success, so existence
+    // is established by assertGroupAccess above rather than the delete result.
     return res.status(204).send();
   } catch (err) {
     return next(err);
@@ -132,6 +132,17 @@ router.post('/groups/:id/members', async (req, res, next) => {
   try {
     await assertGroupAccess(req.db, req.params.id);
     const user = await addMemberByEmail(req.db, req.params.id, req.body.email);
+    const ctx = await loadGroupContext(req.db, req.params.id, req.user.id);
+    notifyGroupMembers(ctx.memberIds, {
+      type: 'member_added',
+      groupId: ctx.group.id,
+      member: {
+        id: user.id,
+        user_id: user.id,
+        display_name: user.display_name || user.user_metadata?.display_name || 'A member',
+      },
+      message: `${user.display_name || 'A new member'} joined ${ctx.group.name}`,
+    }, user.id);
     return res.status(201).json({ member: user });
   } catch (err) {
     return next(err);
@@ -200,6 +211,13 @@ router.post(['/invites/join', '/invites/:code/join'], async (req, res, next) => 
     const { data: groupId, error } = await req.db.rpc('join_group_by_code', { p_code: code });
     if (error) throw new ValidationError(error.message);
     const ctx = await loadGroupContext(req.db, groupId, req.user.id);
+    const displayName = req.user.user_metadata?.display_name || 'A new member';
+    notifyGroupMembers(ctx.memberIds, {
+      type: 'member_added',
+      groupId: ctx.group.id,
+      member: { id: req.user.id, user_id: req.user.id, display_name: displayName },
+      message: `${displayName} joined ${ctx.group.name}`,
+    }, req.user.id);
     return res.status(201).json(ctx);
   } catch (err) {
     return next(err);

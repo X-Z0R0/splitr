@@ -56,7 +56,15 @@ function assertDate(value) {
   if (value === undefined || value === null || value === '') {
     return new Date().toISOString().slice(0, 10);
   }
-  assert(typeof value === 'string' && DATE_RE.test(value) && !Number.isNaN(Date.parse(value)), 'expense_date must be YYYY-MM-DD');
+  assert(typeof value === 'string' && DATE_RE.test(value), 'expense_date must be YYYY-MM-DD');
+  // Round-trip check: Date.parse silently normalizes impossible dates
+  // (e.g. 2026-02-31 -> March 2), so validate the calendar date itself.
+  const [year, month, day] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  assert(
+    dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day,
+    'expense_date must be a valid calendar date',
+  );
   return value;
 }
 
