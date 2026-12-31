@@ -27,7 +27,9 @@
     "react": "19.3.0",
     "react-native": "0.88.2",
     "react-native-safe-area-context": "^5.0.0",
-    "react-native-screens": "^4.0.0"
+    "react-native-screens": "^4.0.0",
+    "react-native-tcp-socket": "^6.4.7",
+    "react-native-udp": "^4.1.7"
   },
   "devDependencies": {
     "@babel/core": "^7.25.0"

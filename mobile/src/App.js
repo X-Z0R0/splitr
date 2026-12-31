@@ -28,6 +28,7 @@ import AddExpenseScreen from './screens/AddExpenseScreen';
 import AddSettlementScreen from './screens/AddSettlementScreen';
 import InviteScreen from './screens/InviteScreen';
 import ProfileScreen from './screens/ProfileScreen';
+import OfflineFlow from './screens/offline/OfflineFlow';
 
 const Stack = createNativeStackNavigator();
 const Tabs = createBottomTabNavigator();
@@ -90,6 +91,7 @@ function AppContent() {
   const [session, setSession] = useState(null); // Supabase session (cloud mode)
   const [localSession, setLocalSessionState] = useState(null); // hotspot/local session
   const [booted, setBooted] = useState(false);
+  const [offlineMode, setOfflineMode] = useState(null); // null | 'create' | 'join'
   const [profile, setProfile] = useState(null);
   const [notification, setNotification] = useState(null);
   const timerRef = useRef(null);
@@ -142,6 +144,9 @@ function AppContent() {
     setLocalSessionState(next);
   }, []);
 
+  const enterOffline = useCallback((mode) => setOfflineMode(mode || 'create'), []);
+  const exitOffline = useCallback(() => setOfflineMode(null), []);
+
   const logout = useCallback(async () => {
     await clearLocalSession().catch(() => {});
     setLocalSessionState(null);
@@ -185,10 +190,14 @@ function AppContent() {
   }
 
   return (
-    <AuthContext.Provider value={{ user: effectiveUser, profile, localSession, loginLocal, logout }}>
+    <AuthContext.Provider value={{
+      user: effectiveUser, profile, localSession, loginLocal, logout, enterOffline, exitOffline,
+    }}>
       <StatusBar style="dark" />
       <NavigationContainer theme={navTheme}>
-        {effectiveUser ? <RootNavigator /> : <AuthScreen />}
+        {effectiveUser ? <RootNavigator />
+          : offlineMode ? <OfflineFlow key={offlineMode} initialMode={offlineMode} onExit={exitOffline} />
+            : <AuthScreen />}
       </NavigationContainer>
       {notification ? (
         <View pointerEvents="none" style={[styles.toast, { top: insets.top + 8 }]}>
