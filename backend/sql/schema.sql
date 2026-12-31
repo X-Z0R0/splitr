@@ -398,9 +398,10 @@ begin
      set status = case when p_action = 'confirm' then 'confirmed' else 'rejected' end,
          verified_by = auth.uid(),
          verified_at = now()
-   where id = p_settlement_id;
+   where id = p_settlement_id
+   returning * into v_settlement;
 
-  return query select * from public.settlements where id = p_settlement_id;
+  return v_settlement;
 end;
 $$;
 
