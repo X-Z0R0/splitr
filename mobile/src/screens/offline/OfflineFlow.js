@@ -37,12 +37,16 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
   const [lobbyGroupId, setLobbyGroupId] = useState(null);
   const [peers, setPeers] = useState([]);
   const [pendingRequests, setPendingRequests] = useState([]);
+  const [pendingInvites, setPendingInvites] = useState([]);
+  const [selfIp, setSelfIp] = useState(() => radio.getSelfIp());
   const [manualIp, setManualIp] = useState('');
   const [lobbyStatus, setLobbyStatus] = useState('');
 
   // Group state
   const [syncStatus, setSyncStatus] = useState('');
   const [syncing, setSyncing] = useState(false);
+  const [manualSyncIp, setManualSyncIp] = useState('');
+  const [manualMemberName, setManualMemberName] = useState('');
   const [error, setError] = useState('');
 
   // Forms
@@ -105,6 +109,11 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
         const identityNow = store.getIdentity();
         const myNowId = identityNow?.deviceId;
 
+        if (kind === 'self_ip') {
+          setSelfIp(event.ip);
+          return;
+        }
+
         if (kind === 'peer') {
           setPeers(store.listPeers());
           return;
@@ -118,56 +127,60 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
 
         if (kind === 'invite') {
           if (!myNowId || msg.toDeviceId !== myNowId) return;
+          const inviteItem = {
+            groupId: msg.groupId,
+            groupName: msg.groupName || 'Group',
+            currency: msg.currency || 'INR',
+            hostDeviceId: msg.hostDeviceId,
+            hostName: msg.hostName || 'A host',
+            syncToken: msg.syncToken,
+            fromIp,
+            conn,
+          };
+          setPendingInvites((prev) => (prev.some((i) => i.groupId === inviteItem.groupId) ? prev : [...prev, inviteItem]));
           Alert.alert(
-            `${msg.hostName || 'A host'} invited you`,
-            `Join offline group "${msg.groupName || 'Group'}"?`,
+            `${inviteItem.hostName} invited you`,
+            `Join offline group "${inviteItem.groupName}"?`,
             [
               {
                 text: 'Decline',
-                onPress: () => conn.send({ kind: 'invite_response', accept: false, deviceId: myNowId, name: identityNow?.name }),
+                onPress: () => respondToInvite(inviteItem, false),
               },
               {
                 text: 'Accept',
-                onPress: async () => {
-                  await store.recordGroup({
-                    id: msg.groupId,
-                    name: msg.groupName,
-                    currency: msg.currency || 'INR',
-                    hostDeviceId: msg.hostDeviceId,
-                    hostIp: fromIp,
-                    syncToken: msg.syncToken,
-                  });
-                  const memberOp = await store.addMemberOp(msg.groupId, myNowId, identityNow?.name, myNowId);
-                  const sent = conn.send({
-                    kind: 'invite_response', accept: true, deviceId: myNowId,
-                    name: identityNow?.name, groupId: msg.groupId, ops: [memberOp],
-                  });
-                  if (!sent && fromIp) {
-                    try {
-                      const replyConn = await radio.connectTo(fromIp);
-                      replyConn.send({
-                        kind: 'invite_response', accept: true, deviceId: myNowId,
-                        name: identityNow?.name, groupId: msg.groupId, ops: [memberOp],
-                      });
-                      setTimeout(() => { try { replyConn.close(); } catch {} }, 15000);
-                    } catch (e) {
-                      setLobbyStatus(e.message || 'Could not reach host to finish joining.');
-                    }
-                  }
-                  // Welcome with full group history follows from the host.
-                },
+                onPress: () => respondToInvite(inviteItem, true),
               },
             ],
-            { cancelable: false },
+            { cancelable: true },
           );
           return;
         }
 
         if (kind === 'join_request') {
-          const hostGroupId = groupIdRef.current;
-          if (!hostGroupId || !msg.deviceId) return;
+          if (!msg.deviceId) return;
+          const allGroups = Object.values(store.getState().groups || {});
+          let hostGroupId = groupIdRef.current;
+          if (!hostGroupId && msg.groupId) {
+            const hinted = store.getState().groups[msg.groupId];
+            if (hinted && hinted.hostDeviceId === myNowId) hostGroupId = hinted.id;
+          }
+          if (!hostGroupId) {
+            const hosted = allGroups.filter((grp) => grp.hostDeviceId === myNowId);
+            if (hosted.length > 0) hostGroupId = hosted[hosted.length - 1].id;
+          }
+          if (!hostGroupId) {
+            try {
+              conn.send({ kind: 'join_rejected', groupId: msg.groupId || null, reason: 'Host has not created an offline group yet.' });
+            } catch {}
+            return;
+          }
           const g = store.getState().groups[hostGroupId];
-          if (!g || g.hostDeviceId !== myNowId) return; // only the host accepts
+          if (!g || g.hostDeviceId !== myNowId) {
+            try {
+              conn.send({ kind: 'join_rejected', groupId: msg.groupId || hostGroupId, reason: 'That device is not the host of this group.' });
+            } catch {}
+            return;
+          }
           setPendingRequests((prev) => {
             if (prev.some((p) => p.deviceId === msg.deviceId)) return prev;
             return [...prev, { deviceId: msg.deviceId, name: msg.name || 'Device', ip: fromIp, conn, groupId: msg.groupId || hostGroupId }];
@@ -176,7 +189,7 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
         }
 
         if (kind === 'join_rejected') {
-          setLobbyStatus('The host declined your join request.');
+          setLobbyStatus(msg.reason || 'The host declined your join request.');
           return;
         }
 
@@ -362,6 +375,113 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
   const declineJoinRequest = (req) => {
     try { req.conn?.send({ kind: 'join_rejected', groupId: req.groupId }); } catch {}
     setPendingRequests((prev) => prev.filter((p) => p.deviceId !== req.deviceId));
+  };
+
+  const respondToInvite = async (invite, accept) => {
+    const identityNow = store.getIdentity();
+    const myNowId = identityNow?.deviceId;
+    setPendingInvites((prev) => prev.filter((i) => i.groupId !== invite.groupId));
+    if (!myNowId) return;
+
+    if (!accept) {
+      try {
+        invite.conn?.send({ kind: 'invite_response', accept: false, deviceId: myNowId, name: identityNow?.name });
+      } catch {}
+      return;
+    }
+
+    await store.recordGroup({
+      id: invite.groupId,
+      name: invite.groupName,
+      currency: invite.currency || 'INR',
+      hostDeviceId: invite.hostDeviceId,
+      hostIp: invite.fromIp,
+      syncToken: invite.syncToken,
+    });
+    const memberOp = await store.addMemberOp(invite.groupId, myNowId, identityNow?.name, myNowId);
+    let sent = false;
+    try {
+      sent = Boolean(invite.conn?.send({
+        kind: 'invite_response', accept: true, deviceId: myNowId,
+        name: identityNow?.name, groupId: invite.groupId, ops: [memberOp],
+      }));
+    } catch {}
+    if (!sent && invite.fromIp) {
+      try {
+        const replyConn = await radio.connectTo(invite.fromIp);
+        replyConn.send({
+          kind: 'invite_response', accept: true, deviceId: myNowId,
+          name: identityNow?.name, groupId: invite.groupId, ops: [memberOp],
+        });
+        setTimeout(() => { try { replyConn.close(); } catch {} }, 15000);
+      } catch (e) {
+        setLobbyStatus(e.message || 'Could not reach host to finish joining.');
+      }
+    }
+  };
+
+  const addManualMember = async () => {
+    const clean = manualMemberName.trim();
+    if (!clean || !currentGroupId) return;
+    setError('');
+    await store.addMemberOp(currentGroupId, store.randomId('mem-'), clean, myId);
+    setManualMemberName('');
+    refresh();
+  };
+
+  const syncWithIp = async (targetIp) => {
+    const gid = groupIdRef.current;
+    const ip = String(targetIp || '').trim();
+    if (!gid || !ip || syncing) return;
+    const g = store.getState().groups[gid];
+    const idNow = store.getIdentity();
+    if (!g || !idNow) return;
+    setSyncing(true);
+    syncStatsRef.current = { added: 0 };
+    let conn;
+    try {
+      conn = await radio.connectTo(ip, TCP_PORT, 5000);
+      const replied = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (ok) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          const set = syncWaitersRef.current.get(gid);
+          if (set) {
+            set.delete(onReply);
+            if (set.size === 0) syncWaitersRef.current.delete(gid);
+          }
+          resolve(ok);
+        };
+        const onReply = () => finish(true);
+        const timer = setTimeout(() => finish(false), 3500);
+        if (!syncWaitersRef.current.has(gid)) syncWaitersRef.current.set(gid, new Set());
+        syncWaitersRef.current.get(gid).add(onReply);
+        const sent = conn.send({
+          kind: 'sync_hello',
+          groupId: gid,
+          syncToken: g.syncToken,
+          deviceId: idNow.deviceId,
+          name: idNow.name,
+          opIds: store.opIdsForGroup(gid),
+        });
+        if (!sent) finish(false);
+      });
+      if (replied) {
+        await new Promise((r) => setTimeout(r, 400));
+        const added = syncStatsRef.current.added;
+        setSyncStatus(added > 0 ? `Synced with ${ip} ✓ — received ${added} new transaction(s).` : `Synced with ${ip} ✓ — up to date.`);
+      } else {
+        setSyncStatus(`No response from ${ip}. Make sure Splitr is open to this group on that phone.`);
+      }
+    } catch (e) {
+      setSyncStatus(e.message || `Could not reach ${ip}.`);
+    } finally {
+      try { conn?.close(); } catch {}
+      setSyncing(false);
+      refresh();
+    }
   };
 
   // ---- guest actions ---------------------------------------------------------
@@ -628,6 +748,7 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
         <MutedText style={{ marginBottom: spacing.sm }}>
           {iAmHost ? 'You are the host. ' : ''}
           {members.length} member(s) · offline group
+          {selfIp ? ` · IP ${selfIp}:${TCP_PORT}` : ''}
         </MutedText>
         <ErrorBanner message={error} />
 
@@ -656,6 +777,30 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
         <MutedText style={{ marginTop: 4, marginBottom: spacing.md }}>
           Both phones must be on the same Wi-Fi/hotspot with Splitr open. Sync merges everyone's transactions.
         </MutedText>
+
+        <Card style={{ marginBottom: spacing.md }}>
+          <BodyText style={{ fontWeight: '700', marginBottom: 6 }}>Sync directly by IP (if auto-discovery is blocked)</BodyText>
+          <View style={{ flexDirection: 'row', gap: spacing.sm, alignItems: 'center' }}>
+            <View style={{ flex: 1 }}>
+              <Field label="" value={manualSyncIp} onChangeText={setManualSyncIp}
+                placeholder="192.168.43.1" autoCapitalize="none" keyboardType="numeric" />
+            </View>
+            <PrimaryButton title="Sync IP" style={{ paddingVertical: 10, paddingHorizontal: 14 }}
+              disabled={!manualSyncIp.trim() || syncing} onPress={() => syncWithIp(manualSyncIp)} />
+          </View>
+        </Card>
+
+        <Card style={{ marginBottom: spacing.md }}>
+          <BodyText style={{ fontWeight: '700', marginBottom: 6 }}>Add person manually (no second phone needed)</BodyText>
+          <View style={{ flexDirection: 'row', gap: spacing.sm, alignItems: 'center' }}>
+            <View style={{ flex: 1 }}>
+              <Field label="" value={manualMemberName} onChangeText={setManualMemberName}
+                placeholder="Friend's name" autoCapitalize="words" />
+            </View>
+            <PrimaryButton title="+ Add" style={{ paddingVertical: 10, paddingHorizontal: 14 }}
+              disabled={!manualMemberName.trim()} onPress={addManualMember} />
+          </View>
+        </Card>
 
         {iAmHost ? (
           <Card style={{ marginBottom: spacing.md }}>
@@ -767,6 +912,11 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
 
       {isCreate ? (
         <>
+          {selfIp ? (
+            <MutedText style={{ marginBottom: spacing.sm }}>
+              Your IP: {selfIp} (port {TCP_PORT})
+            </MutedText>
+          ) : null}
           {!lobbyGroupId ? (
             <>
               <Field label="Group name" value={groupName} onChangeText={setGroupName} placeholder="Goa trip" autoCapitalize="words" />
@@ -814,6 +964,21 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
         </>
       ) : (
         <>
+          {pendingInvites.length > 0 ? (
+            <>
+              <BodyText style={{ fontWeight: '700', marginBottom: 6 }}>Pending invitations</BodyText>
+              {pendingInvites.map((inv) => (
+                <Card key={inv.groupId} style={{ marginBottom: spacing.sm }}>
+                  <BodyText style={{ fontWeight: '700' }}>{inv.hostName} invited you to "{inv.groupName}"</BodyText>
+                  <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: 8 }}>
+                    <PrimaryButton title="Accept" style={{ flex: 1, paddingVertical: 8 }} onPress={() => respondToInvite(inv, true)} />
+                    <PrimaryButton title="Decline" tone="secondary" style={{ flex: 1, paddingVertical: 8 }} onPress={() => respondToInvite(inv, false)} />
+                  </View>
+                </Card>
+              ))}
+            </>
+          ) : null}
+
           <BodyText style={{ fontWeight: '700', marginBottom: 6 }}>Hosts creating groups</BodyText>
           {discoveredHosts.length === 0 ? (
             <MutedText>No hosts detected yet. Ask the host to open Splitr → Offline → Create group on this hotspot.</MutedText>

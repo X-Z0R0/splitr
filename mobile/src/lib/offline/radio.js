@@ -7,30 +7,24 @@ import { loadStore, getIdentity, upsertPeer } from './store';
  *
  * Two channels, both over the shared Wi-Fi/hotspot LAN (no internet):
  *
- * 1. UDP broadcast discovery (port 4712): every offline device announces
- *    { deviceId, name, tcpPort, groupId, groupName, role } once a second.
- *    Android has no API to list hotspot clients, so this is how the
- *    "devices near you" list is built. Receiver IPs come from the packet
- *    source address.
+ * 1. UDP broadcast + multicast discovery (port 4712): every offline device
+ *    announces { deviceId, name, tcpPort, groupId, groupName, role } once a
+ *    second. Joining multicast group 239.255.77.77 also acquires Android's
+ *    WifiManager.MulticastLock in react-native-udp so broadcast/multicast
+ *    packets are not dropped by the Wi-Fi driver.
  *
- * 2. TCP (port 4711): persistent-style newline-delimited JSON messages for
- *    invites, join requests, welcomes and op-log sync. Every device in an
- *    offline screen runs a listener so peers can connect to it.
- *
- * Message kinds (TCP):
- *   invite           host -> guest  { toDeviceId, groupId, groupName, syncToken, hostDeviceId, hostName }
- *   invite_response  guest -> host  { accept, deviceId, name, ops? }
- *   join_request     guest -> host  { deviceId, name, groupId? }
- *   welcome          host -> guest  { groupId, ops }        (accepts the join)
- *   join_rejected    host -> guest  { groupId }
- *   sync_hello       either         { groupId, syncToken, deviceId, opIds }
- *   sync_want        responder      { groupId, opIds }       (what I am missing)
- *   sync_ops         either         { groupId, ops }         (ops the peer lacks)
+ * 2. TCP (port 4711): newline-delimited JSON messages for invites, join
+ *    requests, welcomes and op-log sync.
  */
 export const TCP_PORT = 4711;
 export const UDP_PORT = 4712;
 const UDP_BROADCAST = '255.255.255.255';
-const HOTSPOT_FALLBACK_BROADCAST = '192.168.43.255';
+const MULTICAST_GROUP = '239.255.77.77';
+const HOTSPOT_FALLBACK_BROADCASTS = [
+  '192.168.43.255', // classic Android hotspot
+  '192.168.137.255', // Windows mobile hotspot
+  '172.20.10.255', // iOS Personal Hotspot
+];
 const BEACON_MS = 1000;
 
 export function normalizeIp(ip) {
@@ -125,6 +119,11 @@ class Radio {
     this.lobby = { groupId: null, groupName: null, role: null };
     this.conns = new Set();
     this.knownSubnets = new Set();
+    this.selfIp = null;
+  }
+
+  getSelfIp() {
+    return this.selfIp;
   }
 
   onEvent(fn) {
@@ -144,7 +143,9 @@ class Radio {
   }
 
   rememberPeerIp(ip) {
-    const bcast = subnetBroadcastFor(ip);
+    const clean = normalizeIp(ip);
+    if (!clean || clean.startsWith('127.')) return;
+    const bcast = subnetBroadcastFor(clean);
     if (bcast && bcast !== UDP_BROADCAST) {
       this.knownSubnets.add(bcast);
     }
@@ -193,9 +194,14 @@ class Radio {
       console.warn('[offline-radio] TCP server failed', e?.message || e);
     }
 
-    // --- UDP discovery ---
+    // --- UDP discovery (broadcast + multicast) ---
     try {
-      const udp = dgram.createSocket({ type: 'udp4', reusePort: true });
+      let udp;
+      try {
+        udp = dgram.createSocket({ type: 'udp4', reusePort: true });
+      } catch {
+        udp = dgram.createSocket('udp4');
+      }
       udp.on('error', (err) => {
         console.warn('[offline-radio] UDP error', err?.message || err);
       });
@@ -203,10 +209,18 @@ class Radio {
         let msg;
         try { msg = JSON.parse(buf.toString('utf8')); } catch { return; }
         if (!msg || msg.type !== 'presence' || !msg.deviceId) return;
-        const me = getIdentity();
-        if (me && msg.deviceId === me.deviceId) return;
         const ip = normalizeIp(rinfo && rinfo.address);
         this.rememberPeerIp(ip);
+
+        const me = getIdentity();
+        if (me && msg.deviceId === me.deviceId) {
+          if (ip && !ip.startsWith('127.') && ip !== this.selfIp) {
+            this.selfIp = ip;
+            this.emit({ kind: 'self_ip', ip });
+          }
+          return;
+        }
+
         const peer = {
           deviceId: msg.deviceId,
           name: msg.name || 'Device',
@@ -227,6 +241,8 @@ class Radio {
         }
         this.udpReady = true;
         try { udp.setBroadcast(true); } catch {}
+        try { udp.addMembership(MULTICAST_GROUP); } catch {}
+        try { udp.setMulticastTTL(4); } catch {}
         this.sendBeacon();
       });
     } catch (e) {
@@ -242,14 +258,16 @@ class Radio {
     const p = this.presence();
     if (!p) return;
     const payload = JSON.stringify(p);
-    // Send to limited broadcast plus classic Android hotspot subnet and any
-    // learned peer /24 subnet (Android 11+ randomizes hotspot third octet).
-    const targets = new Set([UDP_BROADCAST, HOTSPOT_FALLBACK_BROADCAST, ...this.knownSubnets]);
+    // Send to multicast group, limited broadcast, common hotspot subnets, and
+    // any learned peer/self /24 subnet.
+    const targets = new Set([
+      MULTICAST_GROUP,
+      UDP_BROADCAST,
+      ...HOTSPOT_FALLBACK_BROADCASTS,
+      ...this.knownSubnets,
+    ]);
     for (const target of targets) {
       try {
-        // react-native-udp v4 expects the 6-arg signature:
-        // send(msg, offset, length, port, address, callback)
-        // Passing undefined offset/length sends the entire UTF-8 buffer intact.
         this.udp.send(payload, undefined, undefined, UDP_PORT, target, () => {});
       } catch {}
     }
@@ -315,6 +333,7 @@ class Radio {
   stop() {
     this.started = false;
     this.udpReady = false;
+    this.selfIp = null;
     if (this.beaconTimer) {
       clearInterval(this.beaconTimer);
       this.beaconTimer = null;

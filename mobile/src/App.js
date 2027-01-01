@@ -7,7 +7,8 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 
-import { supabase } from './lib/supabase';
+import { getSupabase } from './lib/supabase';
+import { loadCloudConfig, subscribeCloudConfig } from './lib/cloudConfig';
 import { AuthContext } from './lib/authContext';
 import { readCache, cacheKeys } from './lib/cache';
 import { subscribe } from './lib/cacheEvents';
@@ -97,43 +98,67 @@ function AppContent() {
   const timerRef = useRef(null);
 
   useEffect(() => {
-    let unsubscribe;
+    let unsubscribeAuth;
+    let unsubscribeConfig;
+    let cancelled = false;
+
+    async function attachSupabase() {
+      if (unsubscribeAuth) {
+        unsubscribeAuth();
+        unsubscribeAuth = null;
+      }
+      const client = getSupabase();
+      if (!client) {
+        setSession(null);
+        return;
+      }
+      const { data } = await client.auth.getSession();
+      if (cancelled) return;
+      setSession(data.session ?? null);
+
+      // Native Google one-tap: if this phone has a Google account and the
+      // user signed in with Google before, sign in silently on launch.
+      if (!data.session) {
+        try {
+          await tryAutoGoogleSignIn();
+        } catch {
+          // no-op: fall through to the normal sign-in screen
+        }
+      }
+
+      const { data: { subscription } } = client.auth.onAuthStateChange((_event, next) => {
+        setSession(next);
+      });
+      unsubscribeAuth = () => subscription.unsubscribe();
+    }
+
     (async () => {
       try {
+        await loadCloudConfig();
+
         // Show cached profile immediately, before network/auth checks finish.
         const cached = await readCache(cacheKeys.me);
-        if (cached) setProfile(cached);
+        if (cached && !cancelled) setProfile(cached);
 
         // Hotspot/local session from a previous visit.
         const storedLocal = await getLocalSession().catch(() => null);
-        if (storedLocal) setLocalSessionState(storedLocal);
+        if (storedLocal && !cancelled) setLocalSessionState(storedLocal);
 
-        if (supabase) {
-          const { data } = await supabase.auth.getSession();
-          setSession(data.session ?? null);
-
-          // Native Google one-tap: if this phone has a Google account and the
-          // user signed in with Google before, sign in silently on launch.
-          if (!data.session) {
-            try {
-              await tryAutoGoogleSignIn();
-            } catch {
-              // no-op: fall through to the normal sign-in screen
-            }
-          }
-
-          const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, next) => {
-            setSession(next);
-          });
-          unsubscribe = () => subscription.unsubscribe();
-        }
+        await attachSupabase();
+        unsubscribeConfig = subscribeCloudConfig(() => {
+          attachSupabase().catch(() => {});
+        });
       } catch {
         // Boot continues to the sign-in screen either way.
       } finally {
-        setBooted(true);
+        if (!cancelled) setBooted(true);
       }
     })();
-    return () => { if (unsubscribe) unsubscribe(); };
+    return () => {
+      cancelled = true;
+      if (unsubscribeAuth) unsubscribeAuth();
+      if (unsubscribeConfig) unsubscribeConfig();
+    };
   }, []);
 
   const effectiveUser = session?.user || localSession?.user || null;
@@ -152,8 +177,9 @@ function AppContent() {
     setLocalSessionState(null);
     setSession(null);
     signOutWithGoogle().catch(() => {});
-    if (supabase) {
-      try { await supabase.auth.signOut(); } catch {}
+    const client = getSupabase();
+    if (client) {
+      try { await client.auth.signOut(); } catch {}
     }
   }, []);
 

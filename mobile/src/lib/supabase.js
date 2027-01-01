@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from '../config';
+import { getCloudConfig, subscribeCloudConfig } from './cloudConfig';
 
 // SecureStore does not work on the web (no native module); fall back to
 // localStorage so the app can run in a browser during development.
@@ -21,14 +21,34 @@ const storage = Platform.OS === 'web'
       removeItem: (key) => SecureStore.deleteItemAsync(key),
     };
 
-export const supabase = SUPABASE_URL && SUPABASE_ANON_KEY
-  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-    auth: {
-      storage,
-      autoRefreshToken: true,
-      persistSession: true,
-      detectSessionInUrl: false,
-      flowType: 'pkce',
-    },
-  })
-  : null;
+let activeKey = '';
+export let supabase = null;
+
+function rebuildClient(cfg = getCloudConfig()) {
+  const url = cfg?.supabaseUrl || '';
+  const anonKey = cfg?.supabaseAnonKey || '';
+  const nextKey = url && anonKey ? `${url}::${anonKey}` : '';
+  if (nextKey === activeKey) return supabase;
+  activeKey = nextKey;
+  supabase = url && anonKey
+    ? createClient(url, anonKey, {
+      auth: {
+        storage,
+        autoRefreshToken: true,
+        persistSession: true,
+        detectSessionInUrl: false,
+        flowType: 'pkce',
+      },
+    })
+    : null;
+  return supabase;
+}
+
+rebuildClient();
+subscribeCloudConfig((cfg) => {
+  rebuildClient(cfg);
+});
+
+export function getSupabase() {
+  return rebuildClient();
+}

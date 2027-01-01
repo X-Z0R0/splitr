@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { apiGet, apiPatch } from '../api/client';
-import { supabase } from '../lib/supabase';
+import { getSupabase } from '../lib/supabase';
 import { signOutWithGoogle } from '../lib/googleAuth';
 import { useAuth } from '../lib/authContext';
 import { spacing } from '../theme';
@@ -63,7 +63,8 @@ export default function ProfileScreen() {
             await logout();
           } else {
             signOutWithGoogle();
-            if (supabase) await supabase.auth.signOut();
+            const client = getSupabase();
+            if (client) await client.auth.signOut();
           }
         }} />
       {localSession ? (
