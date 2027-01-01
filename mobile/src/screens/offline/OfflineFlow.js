@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, View } from 'react-native';
+import { Alert, Platform, View } from 'react-native';
 import * as store from '../../lib/offline/store';
 import { radio, TCP_PORT } from '../../lib/offline/radio';
 import { computeOfflineBalances } from '../../lib/offline/balances';
@@ -102,12 +102,22 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
       setReady(true);
       await radio.start();
       if (cancelled) return;
+      if (Platform.OS === 'web') {
+        setLobbyStatus('Offline (hotspot) mode is not available in the web version. Use online mode instead — it works in the browser.');
+        setError('Offline (hotspot) mode is not available in the web version. Use online mode instead — it works in the browser.');
+      }
       if (initialMode === 'join') radio.setLobby({ role: 'guest' });
 
       unsub = radio.onEvent(async (event) => {
         const { kind, msg, fromIp, conn } = event;
         const identityNow = store.getIdentity();
         const myNowId = identityNow?.deviceId;
+
+        if (kind === 'unavailable') {
+          setLobbyStatus('Offline (hotspot) mode is not available in the web version. Use online mode instead — it works in the browser.');
+          setError('Offline (hotspot) mode is not available in the web version. Use online mode instead — it works in the browser.');
+          return;
+        }
 
         if (kind === 'self_ip') {
           setSelfIp(event.ip);

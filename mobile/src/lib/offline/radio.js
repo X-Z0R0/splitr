@@ -1,6 +1,14 @@
 import TcpSocket from 'react-native-tcp-socket';
 import dgram from 'react-native-udp';
+import { Platform } from 'react-native';
 import { loadStore, getIdentity, upsertPeer } from './store';
+
+// Browsers cannot open raw TCP/UDP sockets, so the offline radio only
+// exists on native. On web the modules above resolve to throwing stubs
+// (see metro.config.js) and every entry point below short-circuits.
+export const RADIO_AVAILABLE = Platform.OS !== 'web';
+export const RADIO_UNAVAILABLE_MESSAGE =
+  'Offline (hotspot) mode is not available in the web version. Use online mode instead — it works in the browser.';
 
 /**
  * Peer-to-peer radio for offline mode.
@@ -167,10 +175,18 @@ class Radio {
     };
   }
 
+  isAvailable() {
+    return RADIO_AVAILABLE;
+  }
+
   async start() {
     if (this.started) return this;
     await loadStore();
     this.started = true;
+    if (!RADIO_AVAILABLE) {
+      this.emit({ kind: 'unavailable' });
+      return this;
+    }
 
     // --- TCP listener ---
     try {
@@ -275,6 +291,9 @@ class Radio {
 
   /** Open a TCP connection to a peer. Resolves with a Conn wrapper. */
   connectTo(ip, port = TCP_PORT, timeoutMs = 6000) {
+    if (!RADIO_AVAILABLE) {
+      return Promise.reject(new Error(RADIO_UNAVAILABLE_MESSAGE));
+    }
     const cleanIp = normalizeIp(ip);
     return new Promise((resolve, reject) => {
       if (!cleanIp) {

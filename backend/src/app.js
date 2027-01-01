@@ -1,3 +1,5 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -48,6 +50,21 @@ function createApp() {
   app.use('/api', groupRoutes);
   app.use('/api', expenseRoutes);
   app.use('/api', settlementRoutes);
+
+  // Web app (LAN testing): if the Expo web export exists at
+  // mobile/dist, serve it from this same origin so phone + laptop
+  // browsers can both open http://<host>:<port>/ and talk to the API
+  // without any CORS/base-URL setup. Absent in cloud deployments
+  // (dist/ is gitignored), where this is a no-op.
+  const webDist = path.join(__dirname, '..', '..', 'mobile', 'dist');
+  const webIndex = path.join(webDist, 'index.html');
+  if (fs.existsSync(webIndex)) {
+    app.use(express.static(webDist));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api') || req.path === '/health') return next();
+      return res.sendFile(webIndex);
+    });
+  }
 
   app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 

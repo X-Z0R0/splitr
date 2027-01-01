@@ -4,6 +4,11 @@
     "slug": "splitr",
     "scheme": "splitr",
     "version": "1.2.2",
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/adaptive-icon.png"
+    },
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",

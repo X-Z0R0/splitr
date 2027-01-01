@@ -8,10 +8,24 @@ import {
 
 const KEY = 'splitr:cloud-config:v1';
 
+// On web, when no API URL was baked in at build time, default to the
+// page's own origin — the LAN test setup serves the web build from the
+// backend itself (backend serves mobile/dist), so API = same origin.
+// A saved/entered config in Cloud Settings always wins over this.
+function defaultApiUrl() {
+  if (ENV_API_URL) return ENV_API_URL;
+  try {
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return window.location.origin;
+    }
+  } catch {}
+  return '';
+}
+
 let runtimeConfig = {
   supabaseUrl: ENV_SUPABASE_URL,
   supabaseAnonKey: ENV_SUPABASE_ANON_KEY,
-  apiUrl: ENV_API_URL,
+  apiUrl: defaultApiUrl(),
   googleWebClientId: ENV_GOOGLE_WEB_CLIENT_ID,
 };
 
@@ -24,7 +38,7 @@ function normalizeUrl(url) {
 function buildConfig(overrides = {}) {
   const supabaseUrl = normalizeUrl(overrides.supabaseUrl ?? ENV_SUPABASE_URL);
   const supabaseAnonKey = String(overrides.supabaseAnonKey ?? ENV_SUPABASE_ANON_KEY).trim();
-  const apiUrl = normalizeUrl(overrides.apiUrl ?? ENV_API_URL);
+  const apiUrl = normalizeUrl(overrides.apiUrl ?? defaultApiUrl());
   const googleWebClientId = String(overrides.googleWebClientId ?? ENV_GOOGLE_WEB_CLIENT_ID).trim();
   return {
     supabaseUrl,
@@ -61,7 +75,7 @@ export async function loadCloudConfig() {
       runtimeConfig = buildConfig({
         supabaseUrl: saved.supabaseUrl || ENV_SUPABASE_URL,
         supabaseAnonKey: saved.supabaseAnonKey || ENV_SUPABASE_ANON_KEY,
-        apiUrl: saved.apiUrl || ENV_API_URL,
+        apiUrl: saved.apiUrl || defaultApiUrl(),
         googleWebClientId: saved.googleWebClientId || ENV_GOOGLE_WEB_CLIENT_ID,
       });
     } else {
