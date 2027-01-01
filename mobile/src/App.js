@@ -15,7 +15,7 @@ import { subscribe } from './lib/cacheEvents';
 import { bootstrapBackgroundSync } from './lib/bootstrap';
 import { startRealtime, stopRealtime, onRealtimeEvent } from './lib/realtime';
 import { startLiveSocket, stopLiveSocket } from './lib/websocket';
-import { tryAutoGoogleSignIn, signOutWithGoogle } from './lib/googleAuth';
+import { tryAutoGoogleSignIn, signOutWithGoogle, completeWebOAuthCallback } from './lib/googleAuth';
 import { getLocalSession, setLocalSession, clearLocalSession } from './lib/localSession';
 import { colors } from './theme';
 import { LoadingState } from './components/UI';
@@ -135,6 +135,9 @@ function AppContent() {
     (async () => {
       try {
         await loadCloudConfig();
+        // Web OAuth return (Google button): exchange the code/token in
+        // the URL for a session before reading it below.
+        await completeWebOAuthCallback().catch(() => {});
 
         // Show cached profile immediately, before network/auth checks finish.
         const cached = await readCache(cacheKeys.me);

@@ -27,7 +27,8 @@ let passed = 0;
 
 async function makeUser(name) {
   const email = `it-${name}-${suffix}@test.local`;
-  const password = '***REMOVED***';
+  const password = process.env.SPLITR_TEST_PASSWORD;
+  if (!password) throw new Error('Set SPLITR_TEST_PASSWORD in the environment to run the integration test.');
   const { data, error } = await admin.auth.admin.createUser({
     email, password, email_confirm: true,
     user_metadata: { display_name: name },

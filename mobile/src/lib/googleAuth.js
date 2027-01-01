@@ -101,13 +101,68 @@ function parseCallbackParams(rawUrl) {
 }
 
 /**
+ * Web only: finish an OAuth round-trip that returned via full-page
+ * redirect. Supabase sends the user back to the app origin with either
+ * `?code=...` (PKCE) or `#access_token=...&refresh_token=...` in the URL;
+ * the Supabase client is configured with detectSessionInUrl:false, so
+ * exchange/set the session here and scrub the URL. Call once at boot,
+ * after loadCloudConfig() so getSupabase() can build the client.
+ * No-op on native and when the URL carries no auth params.
+ */
+export async function completeWebOAuthCallback() {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  const params = parseCallbackParams(window.location.href);
+  const code = params.get('code');
+  const accessToken = params.get('access_token');
+  const refreshToken = params.get('refresh_token');
+  if (!code && !accessToken) return;
+
+  const client = getSupabase();
+  try {
+    if (client && code) {
+      const { error } = await client.auth.exchangeCodeForSession(code);
+      if (error) throw error;
+    } else if (client && accessToken && refreshToken) {
+      const { error } = await client.auth.setSession({
+        access_token: accessToken,
+        refresh_token: refreshToken,
+      });
+      if (error) throw error;
+    }
+  } finally {
+    window.history.replaceState({}, '', window.location.pathname);
+  }
+}
+
+/**
  * Browser OAuth fallback (Expo Go, web, or when native sign-in is unavailable).
  * Note: requires the Google provider enabled in Supabase Auth and the redirect
  * URL (e.g. `splitr://login-callback`) added under Authentication -> URL Configuration.
+ * On web the redirect target is the app's own origin ("<origin>/"), which
+ * must be added under Authentication -> URL Configuration as well
+ * (e.g. http://localhost:3000/ and your LAN testing origin).
  */
 export async function signInWithGoogle() {
   const client = getSupabase();
   if (!client) throw new Error('App is not configured.');
+
+  if (Platform.OS === 'web') {
+    // Full-page redirect flow: supabase-js navigates to Google and back
+    // to redirectTo; completeWebOAuthCallback() finishes the exchange
+    // on the next boot. (The native popup helper below never resolves
+    // reliably in a browser tab.)
+    const redirectTo = `${window.location.origin}/`;
+    const { error } = await client.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo,
+        queryParams: { access_type: 'offline', prompt: 'consent' },
+      },
+    });
+    if (error) throw error;
+    return;
+  }
+
   const redirectTo = Linking.createURL('login-callback');
 
   const { data, error } = await client.auth.signInWithOAuth({
