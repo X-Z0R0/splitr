@@ -30,23 +30,36 @@ import { loadStore, getIdentity, upsertPeer } from './store';
 export const TCP_PORT = 4711;
 export const UDP_PORT = 4712;
 const UDP_BROADCAST = '255.255.255.255';
+const HOTSPOT_FALLBACK_BROADCAST = '192.168.43.255';
 const BEACON_MS = 1000;
+
+export function normalizeIp(ip) {
+  if (!ip) return null;
+  const cleaned = String(ip).trim().replace(/^::ffff:/i, '');
+  if (!cleaned || cleaned === '0.0.0.0' || cleaned === '::') return null;
+  return cleaned;
+}
+
+function subnetBroadcastFor(ip) {
+  const clean = normalizeIp(ip);
+  if (!clean) return null;
+  const parts = clean.split('.');
+  if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p))) return null;
+  return `${parts[0]}.${parts[1]}.${parts[2]}.255`;
+}
 
 class Conn {
   constructor(socket) {
     this.socket = socket;
     this.buffer = '';
     this.handlers = new Set();
+    this.closeHandlers = new Set();
     this.closed = false;
-    this.remoteIp = null;
-    try {
-      const addr = typeof socket.address === 'function' ? socket.address() : null;
-      this.remoteIp = (addr && addr.address) || socket.remoteAddress || null;
-    } catch {
-      this.remoteIp = null;
-    }
+    // socket.address() returns the LOCAL address in react-native-tcp-socket;
+    // socket.remoteAddress is the peer's address.
+    this.remoteIp = normalizeIp(socket.remoteAddress);
     socket.on('data', (data) => {
-      this.buffer += data.toString();
+      this.buffer += data.toString('utf8');
       let idx;
       while ((idx = this.buffer.indexOf('\n')) >= 0) {
         const line = this.buffer.slice(0, idx).trim();
@@ -59,13 +72,25 @@ class Conn {
         }
       }
     });
-    socket.on('close', () => { this.closed = true; });
-    socket.on('error', () => { this.closed = true; });
+    const markClosed = () => {
+      if (this.closed) return;
+      this.closed = true;
+      for (const fn of [...this.closeHandlers]) {
+        try { fn(this); } catch {}
+      }
+    };
+    socket.on('close', markClosed);
+    socket.on('error', markClosed);
   }
 
   onMessage(fn) {
     this.handlers.add(fn);
     return () => this.handlers.delete(fn);
+  }
+
+  onClose(fn) {
+    this.closeHandlers.add(fn);
+    return () => this.closeHandlers.delete(fn);
   }
 
   send(obj) {
@@ -79,9 +104,13 @@ class Conn {
   }
 
   close() {
+    if (this.closed) return;
     this.closed = true;
     try { this.socket.end(); } catch {}
     try { this.socket.destroy(); } catch {}
+    for (const fn of [...this.closeHandlers]) {
+      try { fn(this); } catch {}
+    }
   }
 }
 
@@ -90,10 +119,12 @@ class Radio {
     this.started = false;
     this.server = null;
     this.udp = null;
+    this.udpReady = false;
     this.beaconTimer = null;
     this.listeners = new Set();
     this.lobby = { groupId: null, groupName: null, role: null };
     this.conns = new Set();
+    this.knownSubnets = new Set();
   }
 
   onEvent(fn) {
@@ -109,6 +140,14 @@ class Radio {
 
   setLobby(lobby) {
     this.lobby = { groupId: null, groupName: null, role: null, ...(lobby || {}) };
+    if (this.udpReady) this.sendBeacon();
+  }
+
+  rememberPeerIp(ip) {
+    const bcast = subnetBroadcastFor(ip);
+    if (bcast && bcast !== UDP_BROADCAST) {
+      this.knownSubnets.add(bcast);
+    }
   }
 
   presence() {
@@ -134,42 +173,44 @@ class Radio {
 
     // --- TCP listener ---
     try {
-      this.server = TcpSocket.createServer((socket) => {
+      const server = TcpSocket.createServer((socket) => {
         const conn = new Conn(socket);
+        this.rememberPeerIp(conn.remoteIp);
         this.conns.add(conn);
         conn.onMessage((msg) => {
           this.emit({ kind: msg.kind, msg, fromIp: conn.remoteIp, conn });
         });
-        socket.on('close', () => this.conns.delete(conn));
+        conn.onClose(() => this.conns.delete(conn));
       });
-      this.server.listen({ port: TCP_PORT, host: '0.0.0.0' }, (err) => {
-        if (err) {
-          // Port busy (already listening in this process) — keep going.
-          console.warn('[offline-radio] TCP listen error', err.message || err);
-        }
+      server.on('error', (err) => {
+        console.warn('[offline-radio] TCP server error', err?.message || err);
       });
-      this.server.on('error', () => {});
+      server.listen({ port: TCP_PORT, host: '0.0.0.0', reuseAddress: true }, () => {
+        // Listening on TCP_PORT
+      });
+      this.server = server;
     } catch (e) {
-      console.warn('[offline-radio] TCP server failed', e);
+      console.warn('[offline-radio] TCP server failed', e?.message || e);
     }
 
     // --- UDP discovery ---
     try {
-      this.udp = dgram.createSocket({ type: 'udp4', reusePort: true });
-      this.udp.bind(UDP_PORT, () => {
-        try { this.udp.setBroadcast(true); } catch {}
-        this.sendBeacon();
+      const udp = dgram.createSocket({ type: 'udp4', reusePort: true });
+      udp.on('error', (err) => {
+        console.warn('[offline-radio] UDP error', err?.message || err);
       });
-      this.udp.on('message', (buf, rinfo) => {
+      udp.on('message', (buf, rinfo) => {
         let msg;
-        try { msg = JSON.parse(buf.toString()); } catch { return; }
+        try { msg = JSON.parse(buf.toString('utf8')); } catch { return; }
         if (!msg || msg.type !== 'presence' || !msg.deviceId) return;
         const me = getIdentity();
         if (me && msg.deviceId === me.deviceId) return;
+        const ip = normalizeIp(rinfo && rinfo.address);
+        this.rememberPeerIp(ip);
         const peer = {
           deviceId: msg.deviceId,
           name: msg.name || 'Device',
-          ip: (rinfo && rinfo.address) || null,
+          ip,
           tcpPort: msg.tcpPort || TCP_PORT,
           groupId: msg.groupId || null,
           groupName: msg.groupName || null,
@@ -178,9 +219,18 @@ class Radio {
         upsertPeer(peer);
         this.emit({ kind: 'peer', peer });
       });
-      this.udp.on('error', () => {});
+      this.udp = udp;
+      udp.bind(UDP_PORT, '0.0.0.0', (err) => {
+        if (err) {
+          console.warn('[offline-radio] UDP bind failed', err?.message || err);
+          return;
+        }
+        this.udpReady = true;
+        try { udp.setBroadcast(true); } catch {}
+        this.sendBeacon();
+      });
     } catch (e) {
-      console.warn('[offline-radio] UDP failed', e);
+      console.warn('[offline-radio] UDP failed', e?.message || e);
     }
 
     this.beaconTimer = setInterval(() => this.sendBeacon(), BEACON_MS);
@@ -188,38 +238,52 @@ class Radio {
   }
 
   sendBeacon() {
-    if (!this.udp) return;
+    if (!this.udp || !this.udpReady) return;
     const p = this.presence();
     if (!p) return;
-    try {
-      this.udp.send(JSON.stringify(p), UDP_PORT, UDP_BROADCAST, () => {});
-    } catch {}
+    const payload = JSON.stringify(p);
+    // Send to limited broadcast plus classic Android hotspot subnet and any
+    // learned peer /24 subnet (Android 11+ randomizes hotspot third octet).
+    const targets = new Set([UDP_BROADCAST, HOTSPOT_FALLBACK_BROADCAST, ...this.knownSubnets]);
+    for (const target of targets) {
+      try {
+        // react-native-udp v4 expects the 6-arg signature:
+        // send(msg, offset, length, port, address, callback)
+        // Passing undefined offset/length sends the entire UTF-8 buffer intact.
+        this.udp.send(payload, undefined, undefined, UDP_PORT, target, () => {});
+      } catch {}
+    }
   }
 
   /** Open a TCP connection to a peer. Resolves with a Conn wrapper. */
   connectTo(ip, port = TCP_PORT, timeoutMs = 6000) {
+    const cleanIp = normalizeIp(ip);
     return new Promise((resolve, reject) => {
-      if (!ip) {
+      if (!cleanIp) {
         reject(new Error('No address for this device yet — wait for it to appear, or enter its IP manually.'));
         return;
       }
       let settled = false;
+      let socket;
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          try { socket.destroy(); } catch {}
-          reject(new Error(`Timed out connecting to ${ip}. Is Splitr open on that device and on the same Wi-Fi?`));
+          try { socket?.destroy(); } catch {}
+          reject(new Error(`Timed out connecting to ${cleanIp}. Is Splitr open on that device and on the same Wi-Fi?`));
         }
       }, timeoutMs);
 
-      let socket;
       try {
-        socket = TcpSocket.connect({ port, host: ip }, () => {
-          if (settled) return;
+        socket = TcpSocket.connect({ port, host: cleanIp }, () => {
+          if (settled) {
+            try { socket.destroy(); } catch {}
+            return;
+          }
           settled = true;
           clearTimeout(timer);
+          this.rememberPeerIp(cleanIp);
           const conn = new Conn(socket);
-          conn.remoteIp = conn.remoteIp || ip;
+          conn.remoteIp = conn.remoteIp || cleanIp;
           this.conns.add(conn);
           // Forward replies on client connections through the same event
           // stream as server-accepted ones, so one handler drives invites,
@@ -227,19 +291,22 @@ class Radio {
           conn.onMessage((msg) => {
             this.emit({ kind: msg.kind, msg, fromIp: conn.remoteIp, conn });
           });
-          socket.on('close', () => this.conns.delete(conn));
+          conn.onClose(() => this.conns.delete(conn));
           resolve(conn);
         });
       } catch (e) {
-        clearTimeout(timer);
-        reject(e);
-        return;
-      }
-      socket.on('error', (err) => {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
-          reject(new Error(`Could not connect to ${ip}. Is Splitr open on that device and on the same Wi-Fi?`));
+          reject(e);
+        }
+        return;
+      }
+      socket.on('error', () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`Could not connect to ${cleanIp}. Is Splitr open on that device and on the same Wi-Fi?`));
         }
       });
     });
@@ -247,6 +314,7 @@ class Radio {
 
   stop() {
     this.started = false;
+    this.udpReady = false;
     if (this.beaconTimer) {
       clearInterval(this.beaconTimer);
       this.beaconTimer = null;
@@ -257,6 +325,7 @@ class Radio {
     try { if (this.udp) this.udp.close(); } catch {}
     this.server = null;
     this.udp = null;
+    this.knownSubnets.clear();
     this.lobby = { groupId: null, groupName: null, role: null };
   }
 }

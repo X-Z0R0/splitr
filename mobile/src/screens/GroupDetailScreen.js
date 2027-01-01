@@ -2,6 +2,8 @@ import React, { useCallback, useState } from 'react';
 import { Alert, RefreshControl, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { apiDelete, apiGet, apiPost } from '../api/client';
+import { cacheKeys } from '../lib/cache';
+import { useCachedData } from '../lib/useCachedData';
 import { formatDate, formatMoney } from '../lib/format';
 import { useAuth } from '../lib/authContext';
 import { colors, spacing } from '../theme';
@@ -15,27 +17,27 @@ const TABS = ['Expenses', 'Balances', 'Settlements'];
 export default function GroupDetailScreen({ navigation, route }) {
   const { groupId, groupName } = route.params;
   const { user } = useAuth();
-  const [data, setData] = useState(null);
   const [tab, setTab] = useState('Expenses');
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const {
+    data,
+    loading,
+    refreshing,
+    refresh,
+    error: loadError,
+  } = useCachedData(cacheKeys.group(groupId), () => apiGet(`/groups/${groupId}`), [groupId]);
 
-  const load = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError('');
-    try {
-      setData(await apiGet(`/groups/${groupId}`));
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [groupId]);
+  const error = actionError || loadError;
+  const load = useCallback((isRefresh = false) => {
+    setActionError('');
+    return refresh({ background: isRefresh });
+  }, [refresh]);
+  const setError = setActionError;
 
-  useFocusEffect(useCallback(() => { load(); }, [load]));
+  useFocusEffect(useCallback(() => {
+    refresh({ background: Boolean(data) });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refresh]));
 
   if (loading && !data) return <LoadingState label="Loading group…" />;
 

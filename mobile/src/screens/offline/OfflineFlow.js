@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, View } from 'react-native';
 import * as store from '../../lib/offline/store';
 import { radio, TCP_PORT } from '../../lib/offline/radio';
+import { computeOfflineBalances } from '../../lib/offline/balances';
 import { formatDate, formatMoney, parseMoneyInput, todayISO } from '../../lib/format';
 import { colors, spacing } from '../../theme';
 import {
@@ -22,37 +23,6 @@ import {
  * them with the Sync button whenever they share a Wi-Fi/hotspot again.
  * iPhone guests work the same way (client only — an Android hosts).
  */
-
-function computeBalances(members, expenses, settlements) {
-  const nets = new Map(members.map((m) => [m.user_id, 0]));
-  const add = (id, cents) => nets.set(id, (nets.get(id) || 0) + cents);
-  for (const e of expenses) {
-    add(e.paid_by, e.amount_cents);
-    for (const s of e.shares || []) add(s.memberId, -s.shareCents);
-  }
-  for (const s of settlements) {
-    if (s.status === 'rejected') continue;
-    add(s.from, s.amount_cents);
-    add(s.to, -s.amount_cents);
-  }
-  const balances = members.map((m) => ({ user_id: m.user_id, net_cents: nets.get(m.user_id) || 0 }));
-  const transfers = [];
-  const sorted = [...balances].sort((a, b) => a.net_cents - b.net_cents);
-  let i = 0;
-  let j = sorted.length - 1;
-  const work = sorted.map((b) => ({ ...b }));
-  while (i < j) {
-    if (work[i].net_cents >= 0) { i += 1; continue; }
-    if (work[j].net_cents <= 0) { j -= 1; continue; }
-    const amt = Math.min(-work[i].net_cents, work[j].net_cents);
-    if (amt > 0) transfers.push({ from_user: work[i].user_id, to_user: work[j].user_id, amount_cents: amt });
-    work[i].net_cents += amt;
-    work[j].net_cents -= amt;
-    if (work[i].net_cents === 0) i += 1;
-    if (work[j].net_cents === 0) j -= 1;
-  }
-  return { balances, transfers, nets };
-}
 
 export default function OfflineFlow({ initialMode = 'create', onExit }) {
   const [ready, setReady] = useState(false);
@@ -88,6 +58,7 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
   const modeRef = useRef(initialMode);
   const groupIdRef = useRef(null); // group currently open (or lobby group for host)
   const syncStatsRef = useRef({ added: 0 });
+  const syncWaitersRef = useRef(new Map()); // groupId -> Set<() => void>
   const autoSyncedRef = useRef(false);
   const [, forceTick] = useState(0);
 
@@ -107,6 +78,7 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
     groupIdRef.current = gid;
     setCurrentGroupId(gid);
     setView('group');
+    setError('');
     autoSyncedRef.current = false;
     const g = store.getState().groups[gid];
     if (g) {
@@ -118,11 +90,14 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
   // ---- incoming radio events -------------------------------------------------
   useEffect(() => {
     let unsub;
+    let cancelled = false;
     (async () => {
       await store.loadStore();
+      if (cancelled) return;
       setIdentity(store.getIdentity());
       setReady(true);
       await radio.start();
+      if (cancelled) return;
       if (initialMode === 'join') radio.setLobby({ role: 'guest' });
 
       unsub = radio.onEvent(async (event) => {
@@ -133,6 +108,12 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
         if (kind === 'peer') {
           setPeers(store.listPeers());
           return;
+        }
+
+        // Remember peer IP learned from any TCP message (works even if UDP
+        // broadcast is blocked on a hotspot).
+        if (msg?.deviceId && fromIp) {
+          store.upsertPeer({ deviceId: msg.deviceId, name: msg.name || 'Device', ip: fromIp });
         }
 
         if (kind === 'invite') {
@@ -157,10 +138,22 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
                     syncToken: msg.syncToken,
                   });
                   const memberOp = await store.addMemberOp(msg.groupId, myNowId, identityNow?.name, myNowId);
-                  conn.send({
+                  const sent = conn.send({
                     kind: 'invite_response', accept: true, deviceId: myNowId,
-                    name: identityNow?.name, ops: [memberOp],
+                    name: identityNow?.name, groupId: msg.groupId, ops: [memberOp],
                   });
+                  if (!sent && fromIp) {
+                    try {
+                      const replyConn = await radio.connectTo(fromIp);
+                      replyConn.send({
+                        kind: 'invite_response', accept: true, deviceId: myNowId,
+                        name: identityNow?.name, groupId: msg.groupId, ops: [memberOp],
+                      });
+                      setTimeout(() => { try { replyConn.close(); } catch {} }, 15000);
+                    } catch (e) {
+                      setLobbyStatus(e.message || 'Could not reach host to finish joining.');
+                    }
+                  }
                   // Welcome with full group history follows from the host.
                 },
               },
@@ -182,16 +175,33 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
           return;
         }
 
+        if (kind === 'join_rejected') {
+          setLobbyStatus('The host declined your join request.');
+          return;
+        }
+
         if (kind === 'invite_response') {
           if (!msg.accept) {
             setLobbyStatus(`${msg.name || 'Device'} declined the invitation.`);
             return;
           }
           if (msg.ops?.length) await store.applyOps(msg.ops);
-          const gid = groupIdRef.current;
+          const gid = msg.groupId || groupIdRef.current;
           if (gid) {
             const g = store.getState().groups[gid];
-            conn.send({ kind: 'welcome', groupId: gid, ops: store.opsForGroup(gid) });
+            const payload = { kind: 'welcome', groupId: gid, ops: store.opsForGroup(gid) };
+            let sent = false;
+            try { sent = conn.send(payload); } catch {}
+            if (!sent) {
+              const targetIp = fromIp || store.peerIp(msg.deviceId);
+              if (targetIp) {
+                try {
+                  const replyConn = await radio.connectTo(targetIp);
+                  replyConn.send(payload);
+                  setTimeout(() => { try { replyConn.close(); } catch {} }, 8000);
+                } catch {}
+              }
+            }
             if (g) setLobbyStatus(`${msg.name || 'Device'} joined ${g.name}.`);
             refresh();
           }
@@ -209,29 +219,57 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
           const g = store.getState().groups[msg.groupId];
           if (!g || !msg.groupId) return;
           if (msg.syncToken && g.syncToken && msg.syncToken !== g.syncToken) return;
-          conn.send({ kind: 'sync_ops', groupId: msg.groupId, ops: store.missingOpsFor(msg.groupId, msg.opIds || []) });
-          conn.send({ kind: 'sync_want', groupId: msg.groupId, opIds: store.opIdsForGroup(msg.groupId) });
+          if (msg.deviceId === g.hostDeviceId && fromIp) {
+            await store.setGroupHostIp(msg.groupId, fromIp);
+          }
+          conn.send({
+            kind: 'sync_ops',
+            groupId: msg.groupId,
+            deviceId: myNowId,
+            name: identityNow?.name,
+            ops: store.missingOpsFor(msg.groupId, msg.opIds || []),
+          });
+          conn.send({
+            kind: 'sync_want',
+            groupId: msg.groupId,
+            deviceId: myNowId,
+            name: identityNow?.name,
+            opIds: store.opIdsForGroup(msg.groupId),
+          });
           return;
         }
 
         if (kind === 'sync_want') {
           const gid = msg.groupId;
           if (!gid) return;
-          conn.send({ kind: 'sync_ops', groupId: gid, ops: store.missingOpsFor(gid, msg.opIds || []) });
+          conn.send({
+            kind: 'sync_ops',
+            groupId: gid,
+            deviceId: myNowId,
+            name: identityNow?.name,
+            ops: store.missingOpsFor(gid, msg.opIds || []),
+          });
           return;
         }
 
         if (kind === 'sync_ops') {
+          const gid = msg.groupId;
           if (msg.ops?.length) {
             const added = await store.applyOps(msg.ops);
             syncStatsRef.current.added += added;
             refresh();
+          }
+          if (gid && syncWaitersRef.current.has(gid)) {
+            const waiters = [...syncWaitersRef.current.get(gid)];
+            syncWaitersRef.current.delete(gid);
+            for (const resolve of waiters) resolve();
           }
         }
       });
     })();
     const peerTimer = setInterval(() => setPeers(store.listPeers()), 1200);
     return () => {
+      cancelled = true;
       if (unsub) unsub();
       clearInterval(peerTimer);
       radio.stop();
@@ -285,9 +323,11 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
         syncToken: g.syncToken,
         hostDeviceId: myId,
         hostName: me?.name,
+        deviceId: myId,
+        name: me?.name,
       });
       setLobbyStatus(`Invitation sent to ${peer.name}. Waiting for them to accept…`);
-      setTimeout(() => { try { conn.close(); } catch {} }, 20000);
+      setTimeout(() => { try { conn.close(); } catch {} }, 120000);
     } catch (e) {
       setLobbyStatus(e.message || 'Could not reach that device.');
     }
@@ -301,13 +341,13 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
     let sent = false;
     try {
       if (req.conn && !req.conn.closed) {
-        sent = req.conn.send({ kind: 'welcome', groupId: gid, ops });
+        sent = req.conn.send({ kind: 'welcome', groupId: gid, deviceId: myId, name: me?.name, ops });
       }
     } catch {}
     if (!sent) {
       try {
         const conn = await radio.connectTo(req.ip);
-        conn.send({ kind: 'welcome', groupId: gid, ops });
+        conn.send({ kind: 'welcome', groupId: gid, deviceId: myId, name: me?.name, ops });
         setTimeout(() => { try { conn.close(); } catch {} }, 8000);
       } catch (e) {
         setLobbyStatus(e.message || 'Could not reach that device.');
@@ -338,7 +378,7 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
         groupId: hostGroupIdHint || null,
       });
       setLobbyStatus('Request sent. Waiting for the host to accept… keep this screen open.');
-      setTimeout(() => { try { conn.close(); } catch {} }, 30000);
+      setTimeout(() => { try { conn.close(); } catch {} }, 120000);
     } catch (e) {
       setLobbyStatus(e.message || 'Could not reach host.');
     }
@@ -360,34 +400,68 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
     setSyncing(true);
     syncStatsRef.current = { added: 0 };
     const lines = [];
+    let syncedCount = 0;
+
     for (const member of others) {
-      let ip = null;
-      if (member.user_id === g.hostDeviceId) ip = g.hostIp;
-      if (!ip) ip = store.peerIp(member.user_id);
+      let ip = store.peerIp(member.user_id);
+      if (!ip && member.user_id === g.hostDeviceId) ip = g.hostIp;
       if (!ip) {
         lines.push(`${member.display_name}: not reachable (open Splitr on their phone on this Wi-Fi)`);
         continue;
       }
+      let conn;
       try {
-        const conn = await radio.connectTo(ip, TCP_PORT, 5000);
-        conn.send({
-          kind: 'sync_hello',
-          groupId: gid,
-          syncToken: g.syncToken,
-          deviceId: idNow.deviceId,
-          opIds: store.opIdsForGroup(gid),
+        conn = await radio.connectTo(ip, TCP_PORT, 5000);
+        const replied = await new Promise((resolve) => {
+          let settled = false;
+          const finish = (ok) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            const set = syncWaitersRef.current.get(gid);
+            if (set) {
+              set.delete(onReply);
+              if (set.size === 0) syncWaitersRef.current.delete(gid);
+            }
+            resolve(ok);
+          };
+          const onReply = () => finish(true);
+          const timer = setTimeout(() => finish(false), 3500);
+          if (!syncWaitersRef.current.has(gid)) syncWaitersRef.current.set(gid, new Set());
+          syncWaitersRef.current.get(gid).add(onReply);
+
+          const sent = conn.send({
+            kind: 'sync_hello',
+            groupId: gid,
+            syncToken: g.syncToken,
+            deviceId: idNow.deviceId,
+            name: idNow.name,
+            opIds: store.opIdsForGroup(gid),
+          });
+          if (!sent) finish(false);
         });
-        await new Promise((r) => setTimeout(r, 1800));
-        try { conn.close(); } catch {}
-        lines.push(`${member.display_name}: synced`);
+        if (replied) {
+          // Give the reverse sync_want -> sync_ops response a brief window to flush.
+          await new Promise((r) => setTimeout(r, 400));
+          syncedCount += 1;
+          lines.push(`${member.display_name}: synced`);
+        } else {
+          lines.push(`${member.display_name}: no response (is this group open on their phone?)`);
+        }
       } catch (e) {
         lines.push(`${member.display_name}: ${e.message || 'unreachable'}`);
+      } finally {
+        try { conn?.close(); } catch {}
       }
     }
     const added = syncStatsRef.current.added;
-    setSyncStatus(added > 0
-      ? `Synced ✓ — received ${added} new transaction(s). Balances now match.`
-      : `Synced ✓ — everything already up to date.\n${lines.join('\n')}`);
+    if (syncedCount === 0) {
+      setSyncStatus(`Could not sync with any member.\n${lines.join('\n')}`);
+    } else if (added > 0) {
+      setSyncStatus(`Synced ✓ — received ${added} new transaction(s).\n${lines.join('\n')}`);
+    } else {
+      setSyncStatus(`Synced ✓ — up to date.\n${lines.join('\n')}`);
+    }
     setSyncing(false);
     refresh();
   }, [syncing]);
@@ -404,6 +478,7 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
 
   // ---- expense / settlement forms --------------------------------------------
   const openAddExpense = () => {
+    setError('');
     setExpDesc(''); setExpAmount('');
     setExpPayer(myId);
     setExpParticipants(members.map((m) => m.user_id));
@@ -412,6 +487,7 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
 
   const saveExpense = async () => {
     setError('');
+    if (!currentGroupId) return;
     const amountCents = parseMoneyInput(expAmount);
     if (!expDesc.trim()) return setError('Enter a description.');
     if (!amountCents) return setError('Enter an amount greater than zero.');
@@ -439,6 +515,7 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
 
   const saveSettlement = async () => {
     setError('');
+    if (!currentGroupId) return;
     const amountCents = parseMoneyInput(setAmount);
     if (!setFrom || !setTo) return setError('Select who paid and who received.');
     if (setFrom === setTo) return setError('Sender and recipient must be different.');
@@ -446,17 +523,18 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
     await store.addSettlement(currentGroupId, {
       from: setFrom, to: setTo, amountCents, note: setNote.trim() || null, date: todayISO(),
     });
+    setSetAmount('');
+    setSetNote('');
     setView('group');
     refresh();
   };
 
   // ---- render helpers ----------------------------------------------------------
   const nameOf = (id) => members.find((m) => m.user_id === id)?.display_name || 'Unknown';
-  const { balances, transfers } = materialized
-    ? computeBalances(members, materialized.expenses, materialized.settlements)
-    : { balances: [], transfers: [] };
+  const { balances, transfers, totalSpent } = materialized
+    ? computeOfflineBalances(members, materialized.expenses, materialized.settlements)
+    : { balances: [], transfers: [], totalSpent: 0 };
   const myNet = balances.find((b) => b.user_id === myId)?.net_cents || 0;
-  const totalSpent = (materialized?.expenses || []).reduce((s, e) => s + e.amount_cents, 0);
   const cur = group?.currency || 'INR';
   const discoveredHosts = peers.filter((p) => p.role === 'host' && p.groupId);
   const discoveredDevices = peers.filter((p) => p.deviceId !== myId);
@@ -631,7 +709,7 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
                 <MutedText>{nameOf(e.paidBy)} paid · {formatDate(e.date || new Date(e.createdAt).toISOString())}</MutedText>
                 <MutedText>{(e.shares || []).map((s) => `${nameOf(s.memberId).split(' ')[0]}: ${formatMoney(s.shareCents, cur)}`).join('  ·  ')}</MutedText>
               </View>
-              <BodyText style={{ fontWeight: '700', color: colors.primary }}>{formatMoney(e.amount_cents ?? e.amountCents, cur)}</BodyText>
+              <BodyText style={{ fontWeight: '700', color: colors.primary }}>{formatMoney(e.amountCents, cur)}</BodyText>
             </View>
             <MutedText style={{ marginTop: 6, textAlign: 'right', color: colors.negative }}
               onPress={async () => {
@@ -655,6 +733,13 @@ export default function OfflineFlow({ initialMode = 'create', onExit }) {
               </View>
               <BodyText style={{ fontWeight: '700', color: colors.positive }}>{formatMoney(s.amountCents, cur)}</BodyText>
             </View>
+            <MutedText style={{ marginTop: 6, textAlign: 'right', color: colors.negative }}
+              onPress={async () => {
+                await store.deleteSettlement(currentGroupId, s.id);
+                refresh();
+              }}>
+              Delete
+            </MutedText>
           </Card>
         )))}
 
