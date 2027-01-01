@@ -2,8 +2,8 @@ import * as WebBrowser from 'expo-web-browser';
 import * as Linking from 'expo-linking';
 import { Platform } from 'react-native';
 import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
-import { supabase } from './supabase';
-import { GOOGLE_WEB_CLIENT_ID } from '../config';
+import { getSupabase } from './supabase';
+import { getCloudConfig } from './cloudConfig';
 
 // Complete any pending in-app browser auth flow on app launch (web + native).
 WebBrowser.maybeCompleteAuthSession();
@@ -15,27 +15,30 @@ WebBrowser.maybeCompleteAuthSession();
  * is configured (EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID) and enabled in Supabase.
  * Falls back to browser OAuth in Expo Go / web or when native is unavailable.
  */
-let configured = false;
+let configuredClientId = '';
 
 export function googleNativeAvailable() {
+  const { googleWebClientId } = getCloudConfig();
   return (
     Platform.OS !== 'web' &&
-    Boolean(GOOGLE_WEB_CLIENT_ID) &&
+    Boolean(googleWebClientId) &&
     typeof GoogleSignin?.signIn === 'function'
   );
 }
 
 function configureNative() {
-  if (configured || !googleNativeAvailable()) return;
-  configured = true;
+  const { googleWebClientId } = getCloudConfig();
+  if (!googleNativeAvailable() || configuredClientId === googleWebClientId) return;
+  configuredClientId = googleWebClientId;
   GoogleSignin.configure({
-    webClientId: GOOGLE_WEB_CLIENT_ID,
+    webClientId: googleWebClientId,
   });
 }
 
 async function adoptGoogleIdToken(idToken) {
-  if (!idToken || !supabase) return null;
-  const { data, error } = await supabase.auth.signInWithIdToken({
+  const client = getSupabase();
+  if (!idToken || !client) return null;
+  const { data, error } = await client.auth.signInWithIdToken({
     provider: 'google',
     token: idToken,
   });
@@ -103,10 +106,11 @@ function parseCallbackParams(rawUrl) {
  * URL (e.g. `splitr://login-callback`) added under Authentication -> URL Configuration.
  */
 export async function signInWithGoogle() {
-  if (!supabase) throw new Error('App is not configured.');
+  const client = getSupabase();
+  if (!client) throw new Error('App is not configured.');
   const redirectTo = Linking.createURL('login-callback');
 
-  const { data, error } = await supabase.auth.signInWithOAuth({
+  const { data, error } = await client.auth.signInWithOAuth({
     provider: 'google',
     options: {
       redirectTo,
@@ -130,7 +134,7 @@ export async function signInWithGoogle() {
 
   const code = params.get('code');
   if (code) {
-    const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
+    const { error: exchangeError } = await client.auth.exchangeCodeForSession(code);
     if (exchangeError) throw exchangeError;
     return;
   }
@@ -138,7 +142,7 @@ export async function signInWithGoogle() {
   const accessToken = params.get('access_token');
   const refreshToken = params.get('refresh_token');
   if (accessToken && refreshToken) {
-    const { error: sessionError } = await supabase.auth.setSession({
+    const { error: sessionError } = await client.auth.setSession({
       access_token: accessToken,
       refresh_token: refreshToken,
     });

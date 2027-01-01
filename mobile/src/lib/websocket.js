@@ -1,5 +1,5 @@
-import { API_URL } from '../config';
-import { supabase } from './supabase';
+import { getCloudConfig } from '../lib/cloudConfig';
+import { getSupabase } from './supabase';
 import { getLocalSession } from './localSession';
 import { notifyRealtimeEvent, refreshGroupCache, wsDedupeKey } from './realtime';
 
@@ -23,23 +23,24 @@ let reconnectTimer = null;
 let authed = false;
 
 function wsUrlFor(baseUrl) {
-  return String(baseUrl || API_URL).replace(/^http/i, 'ws'); // http -> ws, https -> wss
+  return String(baseUrl || getCloudConfig().apiUrl).replace(/^http/i, 'ws'); // http -> ws, https -> wss
 }
 
 async function freshToken() {
   // Hotspot/local mode: the host-minted token, no expiry to refresh.
   const local = await getLocalSession().catch(() => null);
   if (local?.token) return local.token;
-  if (!supabase) return null;
-  const { data } = await supabase.auth.getSession();
+  const client = getSupabase();
+  if (!client) return null;
+  const { data } = await client.auth.getSession();
   if (data?.session?.access_token) return data.session.access_token;
-  const { data: refreshed } = await supabase.auth.refreshSession();
+  const { data: refreshed } = await client.auth.refreshSession();
   return refreshed?.session?.access_token || null;
 }
 
 async function hostBaseUrl() {
   const local = await getLocalSession().catch(() => null);
-  return local?.hostUrl || API_URL;
+  return local?.hostUrl || getCloudConfig().apiUrl;
 }
 
 export function startLiveSocket() {

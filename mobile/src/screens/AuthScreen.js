@@ -1,11 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View } from 'react-native';
-import { supabase } from '../lib/supabase';
+import { getSupabase } from '../lib/supabase';
+import {
+  clearCloudConfig, getCloudConfig, isCloudConfigured, saveCloudConfig, subscribeCloudConfig,
+} from '../lib/cloudConfig';
 import { signInWithGoogle, signInWithGoogleNative, googleNativeAvailable } from '../lib/googleAuth';
 import { useAuth } from '../lib/authContext';
 import { colors, spacing } from '../theme';
 import {
-  BodyText, ErrorBanner, Field, PrimaryButton, Screen, Title, MutedText,
+  BodyText, Card, ErrorBanner, Field, PrimaryButton, Screen, Title, MutedText,
 } from '../components/UI';
 
 export default function AuthScreen() {
@@ -19,10 +22,67 @@ export default function AuthScreen() {
   const [info, setInfo] = useState('');
   const [googleLoading, setGoogleLoading] = useState(false);
 
-  const cloudConfigured = Boolean(supabase);
+  const [cloudCfg, setCloudCfg] = useState(getCloudConfig);
+  const [showConfig, setShowConfig] = useState(() => !isCloudConfigured(getCloudConfig()));
+  const [supabaseUrl, setSupabaseUrl] = useState(cloudCfg.supabaseUrl);
+  const [supabaseAnonKey, setSupabaseAnonKey] = useState(cloudCfg.supabaseAnonKey);
+  const [apiUrl, setApiUrl] = useState(cloudCfg.apiUrl);
+  const [googleWebClientId, setGoogleWebClientId] = useState(cloudCfg.googleWebClientId);
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  useEffect(() => subscribeCloudConfig((next) => {
+    setCloudCfg(next);
+  }), []);
+
+  const cloudConfigured = isCloudConfigured(cloudCfg) && Boolean(getSupabase());
+
+  async function handleSaveConfig() {
+    setError('');
+    setInfo('');
+    const cleanSupaUrl = supabaseUrl.trim().replace(/\/+$/, '');
+    const cleanAnon = supabaseAnonKey.trim();
+    const cleanApi = apiUrl.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(cleanSupaUrl)) {
+      return setError('Enter a valid Supabase URL (e.g. https://xxxx.supabase.co).');
+    }
+    if (!cleanAnon) {
+      return setError('Enter your Supabase Anon / Publishable key.');
+    }
+    if (!/^https?:\/\//i.test(cleanApi)) {
+      return setError('Enter a valid Backend API URL (e.g. https://splitr-5fbb.onrender.com).');
+    }
+    setSavingConfig(true);
+    try {
+      await saveCloudConfig({
+        supabaseUrl: cleanSupaUrl,
+        supabaseAnonKey: cleanAnon,
+        apiUrl: cleanApi,
+        googleWebClientId: googleWebClientId.trim(),
+      });
+      setShowConfig(false);
+      setInfo('Cloud configuration saved! You can now sign in.');
+    } catch (err) {
+      setError(err.message || 'Could not save cloud configuration.');
+    } finally {
+      setSavingConfig(false);
+    }
+  }
+
+  async function handleResetConfig() {
+    const reset = await clearCloudConfig();
+    setSupabaseUrl(reset.supabaseUrl);
+    setSupabaseAnonKey(reset.supabaseAnonKey);
+    setApiUrl(reset.apiUrl);
+    setGoogleWebClientId(reset.googleWebClientId);
+    setInfo('Cloud configuration reset to build defaults.');
+  }
 
   async function submit() {
-    if (!supabase) return setError('Cloud mode is not configured in this build. Use Hotspot mode below, or rebuild with EXPO_PUBLIC_* set.');
+    const client = getSupabase();
+    if (!client || !cloudConfigured) {
+      setShowConfig(true);
+      return setError('Cloud mode is not configured yet. Enter your Supabase & API details below.');
+    }
     setError('');
     setInfo('');
     const cleanEmail = email.trim().toLowerCase();
@@ -32,7 +92,7 @@ export default function AuthScreen() {
     setLoading(true);
     try {
       if (mode === 'signup') {
-        const { data, error: signUpError } = await supabase.auth.signUp({
+        const { data, error: signUpError } = await client.auth.signUp({
           email: cleanEmail,
           password,
           options: { data: { display_name: displayName.trim() || cleanEmail.split('@')[0] } },
@@ -44,7 +104,7 @@ export default function AuthScreen() {
           return;
         }
       } else {
-        const { error: signInError } = await supabase.auth.signInWithPassword({
+        const { error: signInError } = await client.auth.signInWithPassword({
           email: cleanEmail,
           password,
         });
@@ -58,7 +118,11 @@ export default function AuthScreen() {
   }
 
   async function handleGoogle() {
-    if (!supabase) return setError('Cloud mode is not configured in this build.');
+    const client = getSupabase();
+    if (!client || !cloudConfigured) {
+      setShowConfig(true);
+      return setError('Cloud mode is not configured yet. Enter your Supabase & API details below.');
+    }
     setError('');
     setInfo('');
     setGoogleLoading(true);
@@ -126,12 +190,37 @@ export default function AuthScreen() {
       ) : (
         <View style={{ backgroundColor: '#FFFBEB', borderRadius: 10, padding: 12, marginBottom: spacing.md }}>
           <BodyText style={{ color: '#92400E' }}>
-            Cloud mode isn't configured in this build. Use Hotspot mode below — it works fully offline —
-            or set the GitHub repo Variables (EXPO_PUBLIC_SUPABASE_URL, EXPO_PUBLIC_SUPABASE_ANON_KEY,
-            EXPO_PUBLIC_API_URL) and rebuild for online mode.
+            Cloud mode needs your Supabase URL, Supabase Anon Key, and Backend API URL.
+            Enter them below to enable online sign-in without rebuilding the APK.
           </BodyText>
         </View>
       )}
+
+      <PrimaryButton
+        title={showConfig ? 'Hide cloud server settings' : 'Configure cloud server'}
+        tone="secondary"
+        onPress={() => setShowConfig((v) => !v)}
+        style={{ marginTop: spacing.sm }}
+      />
+
+      {showConfig ? (
+        <Card style={{ marginTop: spacing.md }}>
+          <BodyText style={{ fontWeight: '700', marginBottom: 4 }}>Cloud server configuration</BodyText>
+          <MutedText style={{ marginBottom: spacing.md }}>
+            Saved on this device. You can also bake these in via GitHub Actions Variables or mobile/.env.
+          </MutedText>
+          <Field label="Supabase URL" value={supabaseUrl} onChangeText={setSupabaseUrl}
+            placeholder="https://your-project.supabase.co" autoCapitalize="none" keyboardType="url" />
+          <Field label="Supabase Anon Key" value={supabaseAnonKey} onChangeText={setSupabaseAnonKey}
+            placeholder="eyJ..." autoCapitalize="none" />
+          <Field label="Backend API URL" value={apiUrl} onChangeText={setApiUrl}
+            placeholder="https://splitr-5fbb.onrender.com" autoCapitalize="none" keyboardType="url" />
+          <Field label="Google Web Client ID (optional)" value={googleWebClientId} onChangeText={setGoogleWebClientId}
+            placeholder="1234567890-xxxx.apps.googleusercontent.com" autoCapitalize="none" />
+          <PrimaryButton title="Save cloud settings" onPress={handleSaveConfig} loading={savingConfig} />
+          <PrimaryButton title="Reset to build defaults" tone="secondary" onPress={handleResetConfig} style={{ marginTop: spacing.sm }} />
+        </Card>
+      ) : null}
 
       <View style={{ marginTop: spacing.lg, paddingTop: spacing.md, borderTopWidth: 1, borderTopColor: colors.border }}>
         <BodyText style={{ fontWeight: '700', marginBottom: 4 }}>Offline mode (hotspot, no internet)</BodyText>

@@ -9,7 +9,13 @@
     "userInterfaceStyle": "light",
     "android": {
       "package": "com.personalsplitr.app",
-      "versionCode": 6,
+      "versionCode": 7,
+      "permissions": [
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_WIFI_STATE",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.CHANGE_WIFI_MULTICAST_STATE"
+      ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#4F46E5"

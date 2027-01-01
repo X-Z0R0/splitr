@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+import { getSupabase } from './supabase';
 import { apiGet } from '../api/client';
 import { readCache, writeCache, cacheKeys } from './cache';
 
@@ -149,6 +149,7 @@ function bind(table, event, type) {
  * RLS ensures only changes in groups the user belongs to are delivered.
  */
 export async function startRealtime(userId) {
+  const supabase = getSupabase();
   if (!supabase || !userId) return;
   if (channel && currentUserId === userId) return;
   if (channel) {
@@ -168,6 +169,7 @@ export async function startRealtime(userId) {
 }
 
 export async function stopRealtime() {
+  const supabase = getSupabase();
   if (channel && supabase) {
     await supabase.removeChannel(channel);
   }
