@@ -1,7 +1,7 @@
 import * as WebBrowser from 'expo-web-browser';
 import * as Linking from 'expo-linking';
 import { Platform } from 'react-native';
-import { GoogleSignIn } from '@react-native-google-signin/google-signin';
+import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
 import { supabase } from './supabase';
 import { GOOGLE_WEB_CLIENT_ID } from '../config';
 
@@ -9,52 +9,50 @@ import { GOOGLE_WEB_CLIENT_ID } from '../config';
 WebBrowser.maybeCompleteAuthSession();
 
 /**
- * Native one-tap Google sign-in.
+ * Native Google sign-in (@react-native-google-signin/google-signin v17).
  *
- * Works in dev/prod builds on Android & iOS when the Google app is installed
- * and a Google Web client ID is configured (EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID).
- * It is NOT available in Expo Go — there, callers fall back to the browser
- * OAuth flow below.
- *
- * `tryAutoGoogleSignIn` silently picks the phone's current Google account on
- * launch; `signInWithGoogleNative` shows the account chooser once.
+ * Works in dev/prod builds on Android & iOS when a Google Web OAuth client ID
+ * is configured (EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID) and enabled in Supabase.
+ * Falls back to browser OAuth in Expo Go / web or when native is unavailable.
  */
+let configured = false;
+
 export function googleNativeAvailable() {
-  return Platform.OS !== 'web' && Boolean(GOOGLE_WEB_CLIENT_ID);
+  return (
+    Platform.OS !== 'web' &&
+    Boolean(GOOGLE_WEB_CLIENT_ID) &&
+    typeof GoogleSignin?.signIn === 'function'
+  );
 }
 
 function configureNative() {
   if (configured || !googleNativeAvailable()) return;
   configured = true;
-  GoogleSignIn.configure({
+  GoogleSignin.configure({
     webClientId: GOOGLE_WEB_CLIENT_ID,
-    scopes: [GoogleSignIn.scopes.PROFILE, GoogleSignIn.scopes.EMAIL],
   });
 }
-let configured = false;
 
-async function adoptGoogleToken(accessToken) {
-  if (!accessToken || !supabase) return null;
-  const { error } = await supabase.auth.setSession({ access_token: accessToken });
+async function adoptGoogleIdToken(idToken) {
+  if (!idToken || !supabase) return null;
+  const { data, error } = await supabase.auth.signInWithIdToken({
+    provider: 'google',
+    token: idToken,
+  });
   if (error) throw error;
-  return supabase.auth.currentUser;
+  return data?.user || null;
 }
 
 export async function tryAutoGoogleSignIn() {
   if (!googleNativeAvailable()) return null;
   configureNative();
   try {
-    // Silent: only succeeds if the phone has a Google account and the app
-    // can pick it up without user interaction.
-    const { data } = await GoogleSignIn.requestAccounts({
-      autoOpenSignInOptions: { enabled: false },
-      isAutoSignInSupported: true,
-    });
-    const account = data.accounts && data.accounts[0];
-    if (!account) return null;
-    return await adoptGoogleToken(account.accessToken);
+    if (!GoogleSignin.hasPreviousSignIn()) return null;
+    const response = await GoogleSignin.signInSilently();
+    if (response?.type !== 'success') return null;
+    return await adoptGoogleIdToken(response.data?.idToken);
   } catch {
-    return null; // No account / cancelled — caller may still use browser flow.
+    return null; // No saved account or revoked — caller falls through to sign-in screen.
   }
 }
 
@@ -62,14 +60,20 @@ export async function signInWithGoogleNative() {
   if (!googleNativeAvailable()) throw new Error('Native Google sign-in is not available in this build.');
   configureNative();
   try {
-    const { data } = await GoogleSignIn.requestAccounts({
-      autoOpenSignInOptions: { enabled: true },
-    });
-    const account = data.accounts && data.accounts[0];
-    if (!account) throw new Error('Google sign-in was cancelled.');
-    return await adoptGoogleToken(account.accessToken);
+    await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+    const response = await GoogleSignin.signIn();
+    if (response?.type === 'cancelled') {
+      throw new Error('Google sign-in was cancelled.');
+    }
+    const idToken = response?.data?.idToken;
+    if (!idToken) {
+      throw new Error('Google sign-in did not return an ID token. Check EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID.');
+    }
+    return await adoptGoogleIdToken(idToken);
   } catch (err) {
-    if (err && /cancelled|canceled/i.test(String(err.message || err))) throw new Error('Google sign-in was cancelled.');
+    if (err?.code === statusCodes?.SIGN_IN_CANCELLED || /cancelled|canceled/i.test(String(err?.message || err))) {
+      throw new Error('Google sign-in was cancelled.');
+    }
     throw err;
   }
 }
@@ -78,14 +82,25 @@ export async function signOutWithGoogle() {
   if (!googleNativeAvailable()) return;
   configureNative();
   try {
-    await GoogleSignIn.signOut();
+    await GoogleSignin.signOut();
   } catch {
     // Best-effort; the Supabase session is cleared separately.
   }
 }
 
+function parseCallbackParams(rawUrl) {
+  const parsed = new URL(rawUrl);
+  const query = new URLSearchParams(parsed.search || '');
+  const hash = new URLSearchParams((parsed.hash || '').replace(/^#/, ''));
+  return {
+    get: (key) => query.get(key) || hash.get(key),
+  };
+}
+
 /**
- * Browser OAuth fallback (Expo Go, web, or when native one-tap is unavailable).
+ * Browser OAuth fallback (Expo Go, web, or when native sign-in is unavailable).
+ * Note: requires the Google provider enabled in Supabase Auth and the redirect
+ * URL (e.g. `splitr://login-callback`) added under Authentication -> URL Configuration.
  */
 export async function signInWithGoogle() {
   if (!supabase) throw new Error('App is not configured.');
@@ -107,7 +122,12 @@ export async function signInWithGoogle() {
     throw new Error('Google sign-in was cancelled.');
   }
 
-  const params = new URL(result.url).searchParams;
+  const params = parseCallbackParams(result.url);
+  const oauthError = params.get('error_description') || params.get('error');
+  if (oauthError) {
+    throw new Error(decodeURIComponent(oauthError.replace(/\+/g, ' ')));
+  }
+
   const code = params.get('code');
   if (code) {
     const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);

@@ -1,7 +1,9 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback } from 'react';
 import { RefreshControl, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { apiGet } from '../api/client';
+import { cacheKeys } from '../lib/cache';
+import { useCachedData } from '../lib/useCachedData';
 import { formatMoney } from '../lib/format';
 import { colors, spacing } from '../theme';
 import {
@@ -10,33 +12,27 @@ import {
 } from '../components/UI';
 
 export default function GroupsScreen({ navigation }) {
-  const [groups, setGroups] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState('');
+  const {
+    data: groups,
+    loading,
+    refreshing,
+    refresh,
+    error,
+  } = useCachedData(cacheKeys.groups, async () => {
+    const data = await apiGet('/groups');
+    return data.groups;
+  });
 
-  const load = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError('');
-    try {
-      const data = await apiGet('/groups');
-      setGroups(data.groups);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
-
-  useFocusEffect(useCallback(() => { load(); }, [load]));
+  useFocusEffect(useCallback(() => {
+    refresh({ background: Boolean(groups) });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refresh]));
 
   if (loading && groups === null) return <LoadingState label="Loading your groups…" />;
 
   return (
     <Screen refreshControl={
-      <RefreshControl refreshing={refreshing} onRefresh={() => load(true)} tintColor={colors.primary} />
+      <RefreshControl refreshing={refreshing} onRefresh={() => refresh({ background: true })} tintColor={colors.primary} />
     }>
       <Title>Groups</Title>
       <MutedText style={{ marginTop: 4, marginBottom: spacing.md }}>

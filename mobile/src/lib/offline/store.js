@@ -166,7 +166,6 @@ export async function upsertExpense(groupId, expense) {
 
 export async function deleteExpense(groupId, expenseId) {
   await loadStore();
-  await save();
   appendOp(groupId, 'expense_delete', expenseId, {});
   await save();
 }
@@ -280,15 +279,42 @@ export function materialize(groupId) {
           });
         }
         break;
-      case 'expense':
-        expenses.set(op.entityId, { ...op.data, id: op.entityId, createdAt: op.ts });
+      case 'expense': {
+        const d = op.data || {};
+        const amountCents = Number(d.amountCents ?? d.amount_cents) || 0;
+        const paidBy = d.paidBy || d.paid_by || null;
+        const shares = Array.isArray(d.shares)
+          ? d.shares.map((sh) => ({
+            memberId: sh.memberId || sh.user_id,
+            shareCents: Number(sh.shareCents ?? sh.share_cents) || 0,
+          }))
+          : [];
+        expenses.set(op.entityId, {
+          ...d,
+          id: op.entityId,
+          amountCents,
+          paidBy,
+          shares,
+          createdAt: op.ts,
+        });
         break;
+      }
       case 'expense_delete':
         expenses.delete(op.entityId);
         break;
-      case 'settlement':
-        settlements.set(op.entityId, { ...op.data, id: op.entityId, createdAt: op.ts });
+      case 'settlement': {
+        const d = op.data || {};
+        const amountCents = Number(d.amountCents ?? d.amount_cents) || 0;
+        settlements.set(op.entityId, {
+          ...d,
+          id: op.entityId,
+          from: d.from || d.from_user || null,
+          to: d.to || d.to_user || null,
+          amountCents,
+          createdAt: op.ts,
+        });
         break;
+      }
       case 'settlement_delete':
         settlements.delete(op.entityId);
         break;
